@@ -11,8 +11,8 @@ By Michael Kagwima.
 
 ## What it does
 
-### Video (in progress)
-Open it directly at https://magwima.github.io/daszframe/#video
+### Video
+The opening screen. Photo is at `#photo` and Spotlight at `#spotlight`.
 
 - **Timeline** — a main track, overlay tracks and audio tracks. Drag a clip above the top track or
   below the bottom one to make a new track. Film strips and waveforms show what is in each clip.
@@ -21,7 +21,10 @@ Open it directly at https://magwima.github.io/daszframe/#video
 - **Clip settings** — speed (0.25× to 4×), volume, mute, fit or fill, and separate audio.
 - **Preview** — real-time playback of every track, in 16:9, 9:16, 1:1, 4:5 or the shape of your first clip.
 - **Autosave** — the project and its files are kept in this browser and reopen by themselves.
-- **Not there yet** — exporting a video file, text, transitions and effects.
+- **Export** — MP4 at 720p, 1080p or the original size, 30 or 60 frames a second, with no watermark.
+  Every frame is read from your original files, so a slow computer never drops frames. Needs a recent
+  Chrome or Edge; there the file is saved straight to disk, so long videos don't fill up memory.
+- **Not there yet** — text, resizable overlays, transitions and effects.
 
 | Key | Action | Key | Action |
 |-----|--------|-----|--------|
@@ -77,6 +80,7 @@ Badges can be moved, resized and labelled, then exported as PNG.
 | `docs/app.js` | User interface (React, no build step). |
 | `docs/js/timeline.js` | Video timeline rules (cut, trim, move, snap), with no interface code. |
 | `docs/js/media.js` | Video import, film strips, waveforms, storage and playback. |
+| `docs/js/export.js` | Video export: frame reading, sound mixing and MP4 encoding. |
 | `docs/js/video.js` | Video editor screen. |
 | `docs/js/engine.js` | Renderer shared by the live preview and export. |
 | `docs/js/faces.js` | In-browser face detection and fragment regions. |
@@ -84,6 +88,7 @@ Badges can be moved, resized and labelled, then exported as PNG.
 | `docs/js/seg.js` | Subject / background separation with edge refinement. |
 | `docs/js/background.js` | Background blur, adjustments, replacement and removal. |
 | `docs/js/store.js` | Project files and autosave (IndexedDB). |
+| `docs/vendor/mediabunny/` | [Mediabunny](https://github.com/Vanilagy/mediabunny) 1.66.8 (MPL-2.0, unmodified), ~770 KB, loaded only when exporting. |
 | `docs/vendor/selfie/` | [MediaPipe Selfie Segmentation](https://github.com/google/mediapipe) (Apache-2.0), ~6 MB, loaded only when background tools are used. |
 | `docs/vendor/face-api/` | [face-api](https://github.com/vladmandic/face-api) (MIT) and its two models (~2 MB, loaded only when you make a collage). |
 | `extension/` | Chrome extension shell (manifest, background script, icons) and its build script. |
@@ -126,4 +131,4 @@ large screen; dragging works with touch, but the layout is not yet adapted for p
 
 Bundled third-party code: React (MIT), face-api by Vladimir Mandic (MIT, see
 `docs/vendor/face-api/LICENSE`), MediaPipe Selfie Segmentation (Apache-2.0, see
-`docs/vendor/selfie/LICENSE`).
+`docs/vendor/selfie/LICENSE`), Mediabunny (MPL-2.0, see `docs/vendor/mediabunny/LICENSE`).

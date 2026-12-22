@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "DASZFRAME — Portrait Fragment Studio",
-  "version": "5.2.0",
-  "description": "Turn a portrait into a fragmented collage, or grade photos like film. Runs entirely on your device.",
+  "name": "DASZFRAME — Video and Photo Studio",
+  "version": "5.3.0",
+  "description": "Edit video, make portrait collages and grade photos like film. Runs entirely on your device.",
   "action": {
     "default_title": "Open DASZFRAME Studio",
     "default_icon": {

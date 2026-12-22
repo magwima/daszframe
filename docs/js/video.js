@@ -126,6 +126,92 @@
       h('output', null, show));
   }
 
+  // ── Export window ──────────────────────────────────────────────────────────
+  const megabytes = (b) => b > 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`;
+  const duration = (s) => s < 60 ? plural(Math.max(1, Math.round(s)), 'second') : plural(Math.round(s / 60), 'minute');
+
+  function ExportWindow({ p, onClose }) {
+    const X = global.DZExport, sizes = X.sizes(p);
+    const [sizeId, setSizeId] = useState('1080'), [fps, setFps] = useState(30);
+    const [job, setJob] = useState(null); // {done, left} | {saved} | {error}
+    const abort = useRef(null);
+    const size = sizes.find(s => s.id === sizeId) || sizes[0];
+    const running = !!job && job.done !== undefined;
+    useEffect(() => { X.load().catch(() => {}); return () => abort.current && abort.current.abort(); }, []);
+    useEffect(() => {
+      if (!running) return;
+      const warn = (e) => { e.preventDefault(); e.returnValue = ''; };
+      global.addEventListener('beforeunload', warn);
+      return () => global.removeEventListener('beforeunload', warn);
+    }, [running]);
+    useEffect(() => {
+      const f = (e) => { if (e.key === 'Escape' && !running) onClose(); };
+      global.addEventListener('keydown', f);
+      return () => global.removeEventListener('keydown', f);
+    }, [running]);
+
+    async function start() {
+      const name = (p.name.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'Untitled video') + '.mp4';
+      let handle = null, writable = null;
+      const ac = abort.current = new AbortController();
+      try {
+        if (global.showSaveFilePicker) {
+          try { handle = await global.showSaveFilePicker({ suggestedName: name, types: [{ description: 'MP4 video', accept: { 'video/mp4': ['.mp4'] } }] }); }
+          catch (err) { if (err.name === 'AbortError') return; } // closed the save window; anything else falls back to a download
+          if (handle) writable = await handle.createWritable();
+        }
+        const t0 = performance.now();
+        setJob({ done: 0 });
+        const out = await X.render(p, { size, fps, writable, signal: ac.signal, onProgress: (done) => {
+          const spent = (performance.now() - t0) / 1000;
+          setJob({ done, left: spent > 2 && done > .01 ? spent / done * (1 - done) : null });
+        } });
+        let bytes;
+        if (out.blob) {
+          bytes = out.blob.size;
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(out.blob); a.download = name; a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+        } else bytes = (await handle.getFile()).size;
+        setJob({ saved: handle ? handle.name : name, bytes, odd: out.video !== 'avc' || (out.audio && out.audio !== 'aac') });
+      } catch (err) {
+        if (writable) await writable.abort().catch(() => {});
+        // The save window makes an empty file; don't leave it behind.
+        if (handle && handle.remove) await handle.getFile().then(f => f.size ? null : handle.remove()).catch(() => {});
+        if (err.name === 'AbortError') setJob(null);
+        else {
+          console.warn('Export failed:', err);
+          setJob({ error: err.name === 'QuotaExceededError' ? 'There is not enough free disk space. Free some up or choose a smaller size.' : err.message || 'Something went wrong while exporting.' });
+        }
+      }
+    }
+
+    const seconds = T.duration(p) / p.fps;
+    let body, actions;
+    if (running) {
+      const pc = Math.floor(job.done * 100);
+      body = h('div', null,
+        h('div', { className: 'vt-progress', role: 'progressbar', 'aria-label': 'Export progress', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': pc }, h('i', { style: { transform: `scaleX(${job.done})` } })),
+        h('p', { className: 'vt-hint' }, `${pc}%${job.left ? `, about ${duration(job.left)} left` : ''}. Keep this tab open. You can use other tabs meanwhile.`));
+      actions = h('button', { className: 'btn', onClick: () => abort.current.abort() }, 'Cancel export');
+    } else if (job && job.saved) {
+      body = h('p', { className: 'vt-hint', role: 'status' }, `${job.saved} is saved (${megabytes(job.bytes)}).`,
+        job.odd && ' This browser could not make a standard H.264 and AAC file, so some apps may not open it. Chrome or Edge on Windows or Mac makes the standard kind.');
+      actions = h('button', { className: 'btn pri', onClick: onClose }, 'Done');
+    } else {
+      const pick = (label, value, onChange, options) => h('label', { className: 'vt-pick' }, h('span', null, label), h('select', { className: 'vt-select', value, onChange }, options));
+      body = h('div', { className: 'vt-picks' },
+        job && job.error && h('p', { className: 'vt-error', role: 'alert' }, job.error),
+        pick('Size', size.id, e => setSizeId(e.target.value), sizes.map(s => h('option', { key: s.id, value: s.id }, `${s.name} (${s.w} × ${s.h})`))),
+        pick('Frame rate', fps, e => setFps(+e.target.value), [h('option', { key: 30, value: 30 }, '30 frames a second'), h('option', { key: 60, value: 60 }, '60, for smooth motion')]),
+        h('p', { className: 'vt-hint' }, `MP4, ${duration(seconds)} long, up to about ${megabytes(X.estimate(p, size, fps))}. No watermark, and nothing is uploaded.`));
+      actions = [h('button', { key: 1, className: 'btn', onClick: onClose }, 'Keep editing'), h('button', { key: 2, className: 'btn pri', autoFocus: true, onClick: start }, 'Export video')];
+    }
+    return h('div', { className: 'modal-bg' },
+      h('div', { className: 'modal vt-export', role: 'dialog', 'aria-modal': true, 'aria-label': 'Export video' },
+        h('div', { className: 'modal-title' }, running ? 'Exporting' : job && job.saved ? 'Export finished' : 'Export video'), body, h('div', { className: 'vt-export-actions' }, actions)));
+  }
+
   // ══ Editor ═════════════════════════════════════════════════════════════════
   function Editor() {
     const [, render] = useReducer(n => n + 1, 0);
@@ -140,6 +226,7 @@
     const [live, setLive] = useState(null);     // {project, ghost, line, over} while dragging
     const [height, setHeight] = useState(() => clamp(Math.round(global.innerHeight * .4), 210, 400));
     const [confirmNew, setConfirmNew] = useState(false);
+    const [exporting, setExporting] = useState(false);
     const [fileOver, setFileOver] = useState(false);
     const fileRef = useRef(null), scrollRef = useRef(null), headRef = useRef(null), timeRef = useRef(null), scrubRef = useRef(null);
     const dragRef = useRef(null), binRef = useRef(null), zoomAt = useRef(null), alive = useRef(true);
@@ -352,6 +439,7 @@
       const el = e.target, tag = el.tagName, mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
       if (/^(TEXTAREA|SELECT)$/.test(tag) || (tag === 'INPUT' && el.type !== 'range')) return;
       if (tag === 'INPUT' && /^(arrow|home|end)/.test(k)) return;
+      if (exporting) return;
       if (confirmNew) { if (k === 'escape') setConfirmNew(false); return; }
       if (dragRef.current) { if (k === 'escape') dragRef.current.cancel(); return; }
       if (k === ' ' && tag === 'BUTTON' && el.matches(':focus-visible')) return;
@@ -614,7 +702,8 @@
                 const s = SHAPES.find(o => o.id === e.target.value);
                 commit(s ? { ...p, w: s.w, h: s.h, sized: true } : { ...p, sized: false });
               } }, SHAPES.map(s => h('option', { key: s.id, value: s.id }, s.name)), h('option', { value: 'clip' }, 'Match first clip')),
-            h('button', { className: 'btn xs ghost', onClick: () => p.clips.length || media.length ? setConfirmNew(true) : startNew() }, 'New video')),
+            h('button', { className: 'btn xs ghost', onClick: () => p.clips.length || media.length ? setConfirmNew(true) : startNew() }, 'New video'),
+            h('button', { className: 'btn xs pri', disabled: !total, onClick: () => { player.pause(); setExporting(true); } }, 'Export')),
           h(Preview, { p }),
           h('div', { className: 'vt-transport' },
             tool('⏮', 'Go to start (Home)', () => goTo(0)),
@@ -658,6 +747,7 @@
               live && live.line !== null && live.line !== undefined && h('div', { className: 'vt-snap', style: { left: live.line * ppf } })),
             h('div', { className: 'vt-playhead-clip', style: { left: HEAD, width: contentW } }, h('div', { className: 'vt-playhead', ref: headRef }))))),
 
+      exporting && h(ExportWindow, { p, onClose: () => setExporting(false) }),
       confirmNew && h('div', { className: 'modal-bg', onClick: () => setConfirmNew(false) },
         h('div', { className: 'modal', role: 'alertdialog', 'aria-modal': true, 'aria-label': 'Start a new video', style: { width: 340 }, onClick: e => e.stopPropagation() },
           h('div', { className: 'modal-title' }, 'Start a new video?'),

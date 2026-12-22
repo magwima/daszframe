@@ -921,8 +921,8 @@ function SpotlightEditor(){
 
 
 function App(){
-  const [appTab,setAppTabState]=useState(()=>location.hash==='#video'?'video':'studio');
-  const setAppTab=(t)=>{setAppTabState(t);history.replaceState(null,'',t==='video'?'#video':location.pathname+location.search);};
+  const [appTab,setAppTabState]=useState(()=>({'#photo':'studio','#spotlight':'spotlight'})[location.hash]||'video');
+  const setAppTab=(t)=>{setAppTabState(t);history.replaceState(null,'',{video:'#video',studio:'#photo',spotlight:'#spotlight'}[t]);};
 
   // ── Photo layers (multi-photo) ────────────────────────────────────────────
   // Each layer: {id, name, type:'photo'|'collage'|'solid', srcUrl, imgEl,

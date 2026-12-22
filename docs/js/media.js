@@ -169,12 +169,28 @@
     await tx('files', 'readwrite', s => s.clear());
   }
 
-  global.DZMedia = { files, art, url, importFile, prepare, release, saveProject, saveFile, loadProject, clearProject, PEAKS_PER_SECOND };
+  global.DZMedia = { files, art, url, importFile, images, prepare, release, saveProject, saveFile, loadProject, clearProject, PEAKS_PER_SECOND };
 
   // ══ Player ═════════════════════════════════════════════════════════════════
   const LOOK_AHEAD = 2.5;   // seconds before a clip starts that it is lined up
   const DRIFT = 0.18;       // seconds a clip may run off before it is corrected
   const MAX_STALL = 1500;   // ms to wait for a slow file before carrying on
+
+  // Draw one moment of the timeline, bottom track first. source(clip, media)
+  // gives the picture to use. Shared by the preview and the export.
+  function compose(x, W, H, p, f, source) {
+    x.fillStyle = '#000'; x.fillRect(0, 0, W, H);
+    for (let i = p.tracks.length - 1; i >= 0; i--) {
+      const t = p.tracks[i];
+      if (t.kind !== 'video' || t.hidden) continue;
+      const c = p.clips.find(o => o.trackId === t.id && f >= o.start && f < T.end(o)), m = c && p.media[c.mediaId];
+      const src = m && source(c, m);
+      if (!src) continue;
+      const k = (c.fit === 'fill' ? Math.max : Math.min)(W / m.w, H / m.h), w = m.w * k, h = m.h * k;
+      const box = [(W - w) / 2, (H - h) / 2, w, h];
+      try { if (src.toVideoFrame) src.draw(x, ...box); else x.drawImage(src, ...box); } catch (_) { /* broken picture */ }
+    }
+  }
 
   class Player {
     constructor() {
@@ -254,24 +270,13 @@
     draw() {
       const cv = this.canvas, p = this.project;
       if (!cv) return;
-      const x = cv.getContext('2d'), W = cv.width, H = cv.height, f = this.frame;
-      const layers = [];
-      for (let i = p.tracks.length - 1; i >= 0; i--) {
-        const t = p.tracks[i];
-        if (t.kind !== 'video' || t.hidden) continue;
-        const c = p.clips.find(o => o.trackId === t.id && f >= o.start && f < T.end(o));
-        if (!c) continue;
-        const m = p.media[c.mediaId], e = this.els.get(c.id);
-        const src = m && (m.kind === 'image' ? images.get(m.id) : e && e.el);
-        // Keep the last picture on screen while a video is still finding its place.
-        if (e && e.el.readyState < 2 && !e.el.error) return;
-        if (src) layers.push([src, m, c]);
-      }
-      x.fillStyle = '#000'; x.fillRect(0, 0, W, H);
-      layers.forEach(([src, m, c]) => {
-        const k = (c.fit === 'fill' ? Math.max : Math.min)(W / m.w, H / m.h), w = m.w * k, h = m.h * k;
-        try { x.drawImage(src, (W - w) / 2, (H - h) / 2, w, h); } catch (_) { /* broken picture */ }
-      });
+      const f = this.frame, el = (c) => (this.els.get(c.id) || {}).el;
+      // Keep the last picture on screen while a video is still finding its place.
+      if (p.clips.some(c => {
+        const t = T.trackOf(p, c.trackId), e = el(c);
+        return e && t.kind === 'video' && !t.hidden && f >= c.start && f < T.end(c) && e.readyState < 2 && !e.error;
+      })) return;
+      compose(cv.getContext('2d'), cv.width, cv.height, p, f, (c, m) => m.kind === 'image' ? images.get(m.id) : el(c));
     }
 
     seekTo(frame) {
@@ -307,5 +312,6 @@
       requestAnimationFrame(this.loop);
     }
   }
+  Player.compose = compose;
   global.DZPlayer = Player;
 })(window);
