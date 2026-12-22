@@ -1,7 +1,7 @@
-# DASZFRAME — Portrait Fragment Studio
+# DASZFRAME
 
-Turn a portrait into a fragmented collage, or grade photos like film.
-Everything runs in your browser: **your photos never leave your device.**
+Cut video on a multi-track timeline, turn a portrait into a fragmented collage, or grade photos like film.
+Everything runs in your browser: **your files never leave your device.**
 
 **Use it online:** https://magwima.github.io/daszframe/
 
@@ -11,7 +11,27 @@ By Michael Kagwima.
 
 ## What it does
 
-### Studio
+### Video (in progress)
+Open it directly at https://magwima.github.io/daszframe/#video
+
+- **Timeline** — a main track, overlay tracks and audio tracks. Drag a clip above the top track or
+  below the bottom one to make a new track. Film strips and waveforms show what is in each clip.
+- **Editing** — split, trim by the edges, reorder, duplicate, copy and paste, delete, undo and redo.
+  **Magnet** keeps the main track free of gaps; **Snap** lines clips up with each other and the playhead.
+- **Clip settings** — speed (0.25× to 4×), volume, mute, fit or fill, and separate audio.
+- **Preview** — real-time playback of every track, in 16:9, 9:16, 1:1, 4:5 or the shape of your first clip.
+- **Autosave** — the project and its files are kept in this browser and reopen by themselves.
+- **Not there yet** — exporting a video file, text, transitions and effects.
+
+| Key | Action | Key | Action |
+|-----|--------|-----|--------|
+| Space | Play or pause | S | Split at the playhead |
+| ← → | One frame (Shift: one second) | Q / W | Trim left / right to the playhead |
+| Home / End | Start / end | Del | Delete (Shift: also close the gap) |
+| + / − | Zoom (or Ctrl + wheel) | N | Snap on or off |
+| Ctrl+Z / Y | Undo / redo | Ctrl+C / X / V / D | Copy / cut / paste / duplicate |
+
+### Photo
 - **Face collages** — DASZFRAME finds the face in your photo and cuts it into 13 fragments
   (eyes, nose, mouth, cheeks, forehead, chin, halves and strips) that follow the real features.
   If no face is found, it falls back to standard portrait crops and tells you.
@@ -55,6 +75,9 @@ Badges can be moved, resized and labelled, then exported as PNG.
 |------|------------|
 | `docs/` | The app. GitHub Pages serves this folder as the website. |
 | `docs/app.js` | User interface (React, no build step). |
+| `docs/js/timeline.js` | Video timeline rules (cut, trim, move, snap), with no interface code. |
+| `docs/js/media.js` | Video import, film strips, waveforms, storage and playback. |
+| `docs/js/video.js` | Video editor screen. |
 | `docs/js/engine.js` | Renderer shared by the live preview and export. |
 | `docs/js/faces.js` | In-browser face detection and fragment regions. |
 | `docs/js/portrait.js` | Face-guided retouch (light, eyes, skin, teeth). |

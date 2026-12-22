@@ -192,9 +192,6 @@ canvas.curve-c{display:block;border-radius:3px;cursor:crosshair}
 .var-thumb:hover{border-color:var(--acc)}
 .var-lbl{position:absolute;bottom:3px;left:4px;font-family:var(--fm);font-size:9px;color:var(--acc);background:rgba(0,0,0,.7);padding:1px 4px;border-radius:2px}
 
-/* ── Timeline / animation editor ──────────────────────────────────────────── */
-.timeline{flex-shrink:0;height:188px;display:flex;flex-direction:column;border-top:1px solid var(--b2);background:var(--s1);overflow:hidden}
-
 /* ── v5: canvas stage, hit-boxes, restore bar ─────────────────────────────── */
 .stage-fit{position:relative;flex-shrink:0}
 .stage{background:#000}
@@ -233,3 +230,90 @@ canvas.curve-c{display:block;border-radius:3px;cursor:crosshair}
 .swatch-input{width:22px;height:22px;border:none;background:none;cursor:pointer;padding:0}
 .target-pill{margin:8px 12px 0;padding:5px 8px;border:1px solid rgba(232,213,163,.35);background:var(--acc3);color:var(--acc);border-radius:3px;font-size:10px;font-family:var(--fm);cursor:pointer}
 .tabs .tab{padding-left:5px;padding-right:5px}
+
+/* ── Video editor ─────────────────────────────────────────────────────────── */
+.vt{flex:1;display:flex;flex-direction:column;min-height:0;position:relative}
+.vt.file-over::after{content:'Drop to import';position:absolute;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:rgba(7,7,7,.78);border:1.5px dashed var(--acc);color:var(--acc);font-size:16px;pointer-events:none}
+.vt :focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.vt h2{font:500 12px var(--fb);color:var(--text)}
+.vt small,.vt-hint{color:var(--text2);font-size:11px;line-height:1.5}
+.vt-bar{display:flex;align-items:center;gap:6px;height:36px;padding:0 10px;border-bottom:1px solid var(--b1);background:var(--s1);flex-shrink:0}
+.vt-bar h2{flex:1}
+.vt-top{flex:1;display:flex;min-height:0}
+.vt-bin,.vt-side{width:236px;flex-shrink:0;display:flex;flex-direction:column;background:var(--s1)}
+.vt-bin{border-right:1px solid var(--b1)}.vt-side{border-left:1px solid var(--b1)}
+.vt-bin-list,.vt-side-body{flex:1;overflow-y:auto;padding:8px;min-height:0}
+.vt-side-body{padding:12px;display:flex;flex-direction:column;gap:12px}
+.vt-drop{width:100%;padding:26px 14px;border:1px dashed var(--b3);border-radius:4px;background:none;color:var(--text2);font:12px/1.5 var(--fb);cursor:pointer}
+.vt-drop:hover{border-color:var(--acc);color:var(--text)}
+.vt-media{display:flex;align-items:center;gap:8px;padding:5px 4px;border-radius:3px;cursor:grab}
+.vt-media:hover{background:var(--s3)}
+.vt-thumb{width:44px;height:28px;border-radius:2px;background:var(--s4);flex-shrink:0}
+.vt-media-text{flex:1;min-width:0;display:flex;flex-direction:column}
+.vt-media-text span,.vt-clip-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.vt-media-text small{font-size:10px}
+.vt-stage{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--bg)}
+.vt .vt-name{flex:1;min-width:60px;background:transparent;border-color:transparent}
+.vt .vt-name:hover{border-color:var(--b2)}
+.vt-select{background:var(--s3);color:var(--text);border:1px solid var(--b1);border-radius:3px;font:11px var(--fb);padding:3px 5px}
+.vt-preview{flex:1;min-height:0;position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.vt-preview canvas{display:block;background:#000;box-shadow:0 0 0 1px var(--b1)}
+.vt-preview-hint{position:absolute;max-width:300px;text-align:center;color:var(--text2);line-height:1.6}
+.vt-transport{height:42px;display:flex;align-items:center;justify-content:center;gap:6px;flex-shrink:0}
+.vt-play{width:72px}
+.vt-time{font:12px var(--fm);color:var(--text2);margin-left:10px;font-variant-numeric:tabular-nums}
+.vt-time b{font-weight:400;color:var(--acc)}
+.vt-facts{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:11px;color:var(--text2)}
+.vt-facts dd{color:var(--text);font-variant-numeric:tabular-nums}
+.vt-field{display:grid;grid-template-columns:52px 1fr 40px;align-items:center;gap:8px;font-size:11px;color:var(--text2)}
+.vt-field output{text-align:right;color:var(--acc)}
+.vt-field input:disabled{opacity:.35}
+.vt-check{display:flex;align-items:center;gap:7px;font-size:11px;color:var(--text2);cursor:pointer}
+.vt-check input{accent-color:var(--acc)}
+.vt-pair{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+.vt-pair .chip{background:none;font:11px/1.3 var(--fb);color:var(--text2)}.vt-pair .chip.on{color:var(--acc);background:var(--acc3)}
+.vt-actions{display:flex;flex-direction:column;gap:5px}
+
+.vt-timeline{flex-shrink:0;display:flex;flex-direction:column;position:relative;border-top:1px solid var(--b2);background:var(--s1)}
+.vt-grip{position:absolute;top:-4px;left:0;right:0;height:8px;cursor:ns-resize;z-index:12;touch-action:none}
+.vt-grip:hover{background:linear-gradient(transparent 3px,var(--acc2) 3px 5px,transparent 5px)}
+.vt-tools{overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+.vt-tools .btn{font-family:var(--fb);font-size:11px;padding:3px 8px}
+.vt .vt-zoom{width:90px;flex-shrink:0}
+.vt-scroll{flex:1;overflow:auto;min-height:0;position:relative;overscroll-behavior:contain;background:var(--bg)}
+.vt-scroll::-webkit-scrollbar{width:9px;height:9px}
+.vt-content{position:relative;min-height:100%}
+.vt-ruler{position:sticky;top:0;z-index:7;background:var(--s1);border-bottom:1px solid var(--b1);display:flex}
+.vt-corner{position:sticky;left:0;background:var(--s1);z-index:2;flex-shrink:0;border-right:1px solid var(--b1)}
+.vt-ruler-in{position:sticky;cursor:ew-resize;touch-action:none}
+.vt-row{position:absolute;left:0;right:0;background:var(--s2);pointer-events:none}
+.vt-row.over{background:#24211a}
+.vt-row.locked{background:repeating-linear-gradient(135deg,var(--s2) 0 6px,var(--s1) 6px 12px)}
+.vt-head{position:sticky;left:0;z-index:6;height:100%;background:var(--s1);border-right:1px solid var(--b1);padding:0 8px;display:flex;flex-direction:column;justify-content:center;gap:3px;pointer-events:auto;font-size:11px}
+.vt-head div{display:flex;gap:7px}
+.vt-toggle{background:none;border:0;padding:1px 0;color:var(--text2);font:10px var(--fb);cursor:pointer}
+.vt-toggle:hover{color:var(--text)}.vt-toggle.on{color:var(--acc);text-decoration:underline;text-underline-offset:2px}
+.vt-lanes{position:absolute;top:0;bottom:0;z-index:1}
+.vt-clip{position:absolute;border-radius:3px;overflow:hidden;cursor:grab;background:#2b271e;border:1px solid #070707;touch-action:none;user-select:none;-webkit-user-select:none}
+.vt-clip.audio{background:#17281f}
+.vt-clip.on{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc);z-index:2}
+.vt-clip.off .vt-art{opacity:.3}
+.vt-clip.lost{background:repeating-linear-gradient(135deg,#3a1d18 0 6px,#24130f 6px 12px)}
+.vt-clip.held{z-index:3}
+.vt-clip.slot{background:var(--acc3);border:1px dashed var(--acc);box-shadow:none}
+.vt-clip.ghost{z-index:5;opacity:.82;cursor:grabbing;pointer-events:none;box-shadow:0 6px 18px rgba(0,0,0,.6)}
+.vt-art{position:absolute;top:0;pointer-events:none}
+.vt-clip-name{position:absolute;top:2px;max-width:100%;margin-left:7px;padding:1px 4px;border-radius:2px;background:rgba(7,7,7,.7);font-size:10px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+.vt-clip-name b{font-weight:500;color:var(--acc);margin-left:6px}
+.vt-edge{position:absolute;top:0;bottom:0;width:8px;max-width:35%;cursor:ew-resize;touch-action:none}
+.vt-edge.start{left:0}.vt-edge.end{right:0}
+.vt-clip.on .vt-edge,.vt-edge:hover{background:var(--acc)}
+.vt-empty{position:absolute;left:12px;display:flex;align-items:center;color:var(--text2);font-size:12px;pointer-events:none}
+.vt-new{position:absolute;left:0;right:0;background:rgba(232,213,163,.16);border:1px dashed var(--acc);color:var(--acc);font-size:11px;line-height:17px}
+.vt-new span{position:absolute}
+.vt-snap{position:absolute;top:26px;bottom:0;width:1px;background:var(--blue);z-index:6;pointer-events:none}
+.vt-playhead-clip{position:absolute;top:0;bottom:0;z-index:8;pointer-events:none;overflow:hidden;clip-path:inset(0)}
+.vt-playhead{position:absolute;top:0;bottom:0;left:0;width:1px;background:var(--text)}
+.vt-playhead::before{content:'';position:absolute;top:14px;left:-5px;border:5.5px solid transparent;border-top:8px solid var(--text)}
+@media (max-width:900px){.vt-bin,.vt-side{width:170px}}
+@media (max-width:620px){.vt-top{overflow-x:auto}.vt-stage{min-width:260px}}

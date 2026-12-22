@@ -921,7 +921,8 @@ function SpotlightEditor(){
 
 
 function App(){
-  const [appTab,setAppTab]=useState('studio');
+  const [appTab,setAppTabState]=useState(()=>location.hash==='#video'?'video':'studio');
+  const setAppTab=(t)=>{setAppTabState(t);history.replaceState(null,'',t==='video'?'#video':location.pathname+location.search);};
 
   // ── Photo layers (multi-photo) ────────────────────────────────────────────
   // Each layer: {id, name, type:'photo'|'collage'|'solid', srcUrl, imgEl,
@@ -1148,7 +1149,7 @@ function App(){
   useEffect(()=>{
     const isField=(el)=>el&&/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
     const onKey=(e)=>{
-      if(isField(e.target)) return;
+      if(appTab!=='studio'||isField(e.target)) return;
       const mod=e.ctrlKey||e.metaKey;
       if(mod&&e.key.toLowerCase()==='z'&&!e.shiftKey){e.preventDefault();undo();}
       else if(mod&&(e.key.toLowerCase()==='y'||(e.key.toLowerCase()==='z'&&e.shiftKey))){e.preventDefault();redo();}
@@ -2196,22 +2197,22 @@ function App(){
   return h('div',{id:'app'},
     h('header',{className:'hdr'},
       h('div',{className:'logo'},'DASZFRAME'),
-      h('div',{className:'logo-tag'},'PHOTO STUDIO'),
+      h('div',{className:'logo-tag'},appTab==='video'?'VIDEO STUDIO':'PHOTO STUDIO'),
 
       h('div',{style:{display:'flex',gap:2,marginLeft:12,background:'var(--s2)',borderRadius:5,padding:2}},
-        ['studio','spotlight'].map(t=>
+        [['video','Video'],['studio','Photo'],['spotlight','Spotlight']].map(([t,name])=>
           h('button',{key:t,
             style:{padding:'3px 14px',borderRadius:4,fontSize:11,fontFamily:'var(--fb)',fontWeight:600,
               letterSpacing:1.5,textTransform:'uppercase',cursor:'pointer',transition:'all .15s',
               background:appTab===t?'var(--acc)':'transparent',
               color:appTab===t?'#000':'var(--muted)',border:'none'},
-            onClick:()=>setAppTab(t)},t)
+            onClick:()=>setAppTab(t)},name)
         )
       ),
 
       // Editable project name in center
       h('div',{className:'hdr-center'},
-        isEditingName
+        appTab==='video'?null:isEditingName
           ? h('input',{type:'text',value:projectName,autoFocus:true,
               style:{background:'var(--s2)',border:'1px solid var(--acc)',color:'var(--text)',
                 fontFamily:'var(--fb)',fontSize:13,fontWeight:500,padding:'3px 8px',
@@ -2258,12 +2259,13 @@ function App(){
       )
     ),
 
-    restoreOffer&&h('div',{className:'restore-bar'},
+    restoreOffer&&appTab!=='video'&&h('div',{className:'restore-bar'},
       h('span',null,`Restore your last session${restoreOffer.name?` "${restoreOffer.name}"`:''}${restoreOffer.savedAt?` from ${new Date(restoreOffer.savedAt).toLocaleString()}`:''}?`),
       h('button',{className:'btn xs pri',onClick:restoreSession},'Restore'),
       h('button',{className:'btn xs ghost',onClick:dismissRestore},'Start fresh')
     ),
 
+    appTab==='video'&&h(window.DZVideo.Editor),
     appTab==='spotlight'&&h(SpotlightEditor),
     appTab==='studio'&&h('div',{className:'body'},
       viewMode!=='canvas'&&LeftPanel(),

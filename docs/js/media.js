@@ -1,0 +1,311 @@
+/* DASZFRAME — video media and playback (media.js)
+   DZMedia: imports video, audio and picture files, makes film-strip frames and
+   waveforms for the timeline, and keeps the project and its files in IndexedDB.
+   DZPlayer: draws the timeline to a canvas and plays its sound. It keeps media
+   elements only for clips near the playhead, and lines up the next clip early
+   so cuts play without a gap. Files never leave the device. */
+(function (global) {
+  'use strict';
+  const T = global.DZTimeline;
+
+  const files = new Map();   // media id → File/Blob
+  const urls = new Map();    // media id → object URL
+  const images = new Map();  // media id → HTMLImageElement
+  const art = new Map();     // media id → {thumbs:[{t,img}], peaks, sound:'yes'|'no'|'unknown'}
+  const PEAKS_PER_SECOND = 50, THUMB_H = 54;
+  const WAVE_MAX_BYTES = 300e6, WAVE_MAX_SECONDS = 1200;
+
+  function url(id) {
+    if (!urls.has(id) && files.has(id)) urls.set(id, URL.createObjectURL(files.get(id)));
+    return urls.get(id);
+  }
+  function release(id) {
+    if (urls.has(id)) URL.revokeObjectURL(urls.get(id));
+    [files, urls, images, art].forEach(m => m.delete(id));
+  }
+
+  const once = (el, ok, ms = 15000) => new Promise((res, rej) => {
+    const done = (fn, v) => { clearTimeout(timer); el.removeEventListener(ok, yes); el.removeEventListener('error', no); fn(v); };
+    const yes = () => done(res), no = () => done(rej, new Error('unreadable'));
+    const timer = setTimeout(() => done(rej, new Error('timed out')), ms);
+    el.addEventListener(ok, yes); el.addEventListener('error', no);
+  });
+
+  function loadImage(id) {
+    const img = new Image();
+    img.src = url(id);
+    images.set(id, img);
+    return img.decode().then(() => img);
+  }
+
+  // Read a file's kind, size and length. Rejects if the browser can't play it.
+  async function importFile(file) {
+    const id = T.uid();
+    files.set(id, file);
+    try {
+      if (file.type.startsWith('image/')) {
+        const img = await loadImage(id);
+        return { id, name: file.name, kind: 'image', w: img.naturalWidth, h: img.naturalHeight };
+      }
+      const v = document.createElement('video');
+      v.preload = 'metadata'; v.muted = true;
+      const ready = once(v, 'loadedmetadata');
+      v.src = url(id);
+      await ready;
+      if (!isFinite(v.duration)) { // screen recordings often have no stored length
+        const got = once(v, 'seeked');
+        v.currentTime = 1e7;
+        await got;
+      }
+      const duration = isFinite(v.duration) ? v.duration : v.currentTime;
+      const out = { id, name: file.name, kind: v.videoWidth ? 'video' : 'audio', w: v.videoWidth, h: v.videoHeight, duration };
+      v.removeAttribute('src'); v.load();
+      if (!(duration > 0)) throw new Error('empty');
+      return out;
+    } catch (err) { release(id); throw err; }
+  }
+
+  // ── Film strips and waveforms, one file at a time in the background ────────
+  let queue = Promise.resolve();
+  function prepare(m, onChange) {
+    if (art.has(m.id)) return;
+    const a = { thumbs: [], peaks: null, sound: m.kind === 'image' ? 'no' : 'unknown' };
+    art.set(m.id, a);
+    queue = queue.then(async () => {
+      if (!files.has(m.id)) return;
+      try {
+        if (m.kind === 'image') {
+          const img = images.get(m.id) || await loadImage(m.id);
+          a.thumbs.push({ t: 0, img: shrink(img, img.naturalWidth, img.naturalHeight) });
+        } else {
+          if (m.kind === 'video') await filmStrip(m, a, onChange);
+          await waveform(m, a);
+        }
+      } catch (err) { console.warn('Could not draw ' + m.name + ' on the timeline:', err); }
+      onChange();
+    });
+  }
+
+  function shrink(src, w, h) {
+    const c = document.createElement('canvas');
+    c.height = THUMB_H; c.width = Math.max(1, Math.round(THUMB_H * w / h));
+    c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+    return c;
+  }
+
+  async function filmStrip(m, a, onChange) {
+    const v = document.createElement('video');
+    v.muted = true; v.preload = 'auto'; v.playsInline = true;
+    const ready = once(v, 'loadeddata');
+    v.src = url(m.id);
+    await ready;
+    const n = Math.min(60, Math.max(3, Math.ceil(m.duration)));
+    for (let i = 0; i < n && files.has(m.id); i++) {
+      const t = (i + .5) / n * m.duration, got = once(v, 'seeked');
+      v.currentTime = t;
+      await got;
+      a.thumbs.push({ t, img: shrink(v, v.videoWidth, v.videoHeight) });
+      if (i % 6 === 0) onChange();
+    }
+    v.removeAttribute('src'); v.load();
+  }
+
+  async function waveform(m, a) {
+    const f = files.get(m.id);
+    if (!f || f.size > WAVE_MAX_BYTES || m.duration > WAVE_MAX_SECONDS) return;
+    let buf;
+    try {
+      // A low sample rate is plenty for drawing and keeps memory down.
+      buf = await new OfflineAudioContext(1, 1, 8000).decodeAudioData(await f.arrayBuffer());
+    } catch (_) { a.sound = m.kind === 'audio' ? 'yes' : 'no'; return; }
+    a.sound = 'yes';
+    const d = buf.getChannelData(0), step = buf.sampleRate / PEAKS_PER_SECOND;
+    const peaks = new Uint8Array(Math.ceil(d.length / step));
+    for (let i = 0; i < peaks.length; i++) {
+      let mx = 0;
+      for (let j = Math.floor(i * step), e = Math.min(d.length, (i + 1) * step); j < e; j++) mx = Math.max(mx, Math.abs(d[j]));
+      peaks[i] = Math.min(255, mx * 255);
+    }
+    a.peaks = peaks;
+  }
+
+  // ── Autosave ───────────────────────────────────────────────────────────────
+  let dbp = null;
+  function db() {
+    if (!dbp) dbp = new Promise((res, rej) => {
+      const r = indexedDB.open('daszframe-video', 1);
+      r.onupgradeneeded = () => { r.result.createObjectStore('project'); r.result.createObjectStore('files'); };
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    return dbp;
+  }
+  async function tx(store, mode, fn) {
+    const d = await db();
+    return new Promise((res, rej) => {
+      const t = d.transaction(store, mode), r = fn(t.objectStore(store));
+      t.oncomplete = () => res(r && r.result);
+      t.onerror = t.onabort = () => rej(t.error);
+    });
+  }
+  const saveProject = (p) => tx('project', 'readwrite', s => s.put(p, 'current'));
+  const saveFile = (id) => tx('files', 'readwrite', s => s.put(files.get(id), id));
+
+  async function loadProject() {
+    const p = await tx('project', 'readonly', s => s.get('current'));
+    if (!p) return null;
+    const keys = await tx('files', 'readonly', s => s.getAllKeys());
+    for (const k of keys) {
+      if (p.media[k]) files.set(k, await tx('files', 'readonly', s => s.get(k)));
+      else await tx('files', 'readwrite', s => s.delete(k));
+    }
+    await Promise.all(Object.values(p.media).filter(m => m.kind === 'image' && files.has(m.id))
+      .map(m => loadImage(m.id).catch(() => {})));
+    return p;
+  }
+  async function clearProject() {
+    [...files.keys()].forEach(release);
+    await tx('project', 'readwrite', s => s.clear());
+    await tx('files', 'readwrite', s => s.clear());
+  }
+
+  global.DZMedia = { files, art, url, importFile, prepare, release, saveProject, saveFile, loadProject, clearProject, PEAKS_PER_SECOND };
+
+  // ══ Player ═════════════════════════════════════════════════════════════════
+  const LOOK_AHEAD = 2.5;   // seconds before a clip starts that it is lined up
+  const DRIFT = 0.18;       // seconds a clip may run off before it is corrected
+  const MAX_STALL = 1500;   // ms to wait for a slow file before carrying on
+
+  class Player {
+    constructor() {
+      this.project = T.create();
+      this.frame = 0; this.playing = false;
+      this.els = new Map();
+      this.canvas = null;
+      this.onFrame = () => {}; this.onState = () => {};
+      this.loop = this.loop.bind(this);
+    }
+
+    setCanvas(c) { this.canvas = c; this.sync(); }
+    setProject(p) { this.project = p; this.sync(); }
+
+    element(c) {
+      let e = this.els.get(c.id);
+      if (!e) {
+        const isVideo = (T.trackOf(this.project, c.trackId) || {}).kind === 'video';
+        const el = document.createElement(isVideo ? 'video' : 'audio');
+        el.preload = 'auto'; el.playsInline = true;
+        e = { el, want: null };
+        el.addEventListener('seeked', () => {
+          if (e.want !== null) { const t = e.want; e.want = null; el.currentTime = t; } else if (!this.playing) this.draw();
+        });
+        el.addEventListener('loadeddata', () => { if (!this.playing) this.draw(); });
+        el.src = global.DZMedia.url(c.mediaId);
+        this.els.set(c.id, e);
+      }
+      return e;
+    }
+    // While scrubbing, only the latest position matters.
+    seek(e, t) {
+      if (Math.abs((e.want === null ? e.el.currentTime : e.want) - t) < .004) return;
+      if (e.el.seeking) e.want = t; else e.el.currentTime = t;
+    }
+    drop(id) {
+      const { el } = this.els.get(id);
+      el.pause(); el.removeAttribute('src'); el.load();
+      this.els.delete(id);
+    }
+
+    sync() {
+      const p = this.project, f = this.frame, ahead = LOOK_AHEAD * p.fps;
+      const keep = new Set();
+      p.clips.forEach(c => {
+        const m = p.media[c.mediaId], tr = T.trackOf(p, c.trackId);
+        if (!m || !tr || m.kind === 'image' || !files.has(m.id)) return;
+        const live = f >= c.start && f < T.end(c);
+        if (!live && !(c.start > f && c.start - f < ahead)) return;
+        keep.add(c.id);
+        const e = this.element(c), el = e.el;
+        el.muted = !!(c.muted || tr.muted);
+        el.volume = Math.max(0, Math.min(1, c.volume));
+        if (el.playbackRate !== c.speed) el.playbackRate = c.speed;
+        const t = Math.min(m.duration - .001, T.sourceTime(p, c, live ? f : c.start));
+        if (live && this.playing) {
+          if (Math.abs(el.currentTime - t) > DRIFT && !el.seeking) el.currentTime = t;
+          if (el.paused && !el.ended) el.play().catch(() => {});
+        } else {
+          if (!el.paused) el.pause();
+          // The middle of the frame avoids landing on the one before it.
+          this.seek(e, Math.min(m.duration - .001, t + .5 / p.fps * c.speed));
+        }
+      });
+      [...this.els.keys()].forEach(id => { if (!keep.has(id)) this.drop(id); });
+      this.draw();
+    }
+
+    waiting() {
+      const p = this.project;
+      return p.clips.some(c => {
+        const e = this.els.get(c.id);
+        return e && this.frame >= c.start && this.frame < T.end(c) && !e.el.error && !e.el.ended && e.el.readyState < 3;
+      });
+    }
+
+    draw() {
+      const cv = this.canvas, p = this.project;
+      if (!cv) return;
+      const x = cv.getContext('2d'), W = cv.width, H = cv.height, f = this.frame;
+      const layers = [];
+      for (let i = p.tracks.length - 1; i >= 0; i--) {
+        const t = p.tracks[i];
+        if (t.kind !== 'video' || t.hidden) continue;
+        const c = p.clips.find(o => o.trackId === t.id && f >= o.start && f < T.end(o));
+        if (!c) continue;
+        const m = p.media[c.mediaId], e = this.els.get(c.id);
+        const src = m && (m.kind === 'image' ? images.get(m.id) : e && e.el);
+        // Keep the last picture on screen while a video is still finding its place.
+        if (e && e.el.readyState < 2 && !e.el.error) return;
+        if (src) layers.push([src, m, c]);
+      }
+      x.fillStyle = '#000'; x.fillRect(0, 0, W, H);
+      layers.forEach(([src, m, c]) => {
+        const k = (c.fit === 'fill' ? Math.max : Math.min)(W / m.w, H / m.h), w = m.w * k, h = m.h * k;
+        try { x.drawImage(src, (W - w) / 2, (H - h) / 2, w, h); } catch (_) { /* broken picture */ }
+      });
+    }
+
+    seekTo(frame) {
+      this.frame = Math.max(0, Math.round(frame));
+      this.last = performance.now();
+      this.sync(); this.onFrame(this.frame);
+    }
+    play() {
+      const total = T.duration(this.project);
+      if (this.playing || !total) return;
+      if (this.frame >= total - 1) this.frame = 0;
+      this.playing = true; this.last = performance.now(); this.stalled = 0;
+      this.sync(); this.onState(true);
+      requestAnimationFrame(this.loop);
+    }
+    pause() {
+      if (!this.playing) return;
+      this.playing = false;
+      this.frame = Math.floor(this.frame);
+      this.sync(); this.onState(false); this.onFrame(this.frame);
+    }
+    toggle() { this.playing ? this.pause() : this.play(); }
+
+    loop(now) {
+      if (!this.playing) return;
+      const dt = Math.max(0, now - this.last);
+      this.last = now;
+      if (this.waiting() && this.stalled < MAX_STALL) this.stalled += dt;
+      else { if (!this.waiting()) this.stalled = 0; this.frame += dt / 1000 * this.project.fps; }
+      const total = T.duration(this.project);
+      if (this.frame >= total) { this.frame = Math.max(0, total - 1); this.pause(); return; }
+      this.sync(); this.onFrame(this.frame);
+      requestAnimationFrame(this.loop);
+    }
+  }
+  global.DZPlayer = Player;
+})(window);
