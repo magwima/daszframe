@@ -169,27 +169,29 @@
     await tx('files', 'readwrite', s => s.clear());
   }
 
-  global.DZMedia = { files, art, url, importFile, images, prepare, release, saveProject, saveFile, loadProject, clearProject, PEAKS_PER_SECOND };
+  global.DZMedia = { files, art, url, importFile, images, prepare, release, forMask, once, saveProject, saveFile, loadProject, clearProject, PEAKS_PER_SECOND };
 
   // ══ Player ═════════════════════════════════════════════════════════════════
   const LOOK_AHEAD = 2.5;   // seconds before a clip starts that it is lined up
   const DRIFT = 0.18;       // seconds a clip may run off before it is corrected
   const MAX_STALL = 1500;   // ms to wait for a slow file before carrying on
 
-  // Draw one moment of the timeline, bottom track first. source(clip, media)
-  // gives the picture to use. Shared by the preview and the export.
-  function compose(x, W, H, p, f, source) {
-    x.fillStyle = '#000'; x.fillRect(0, 0, W, H);
-    for (let i = p.tracks.length - 1; i >= 0; i--) {
-      const t = p.tracks[i];
-      if (t.kind !== 'video' || t.hidden) continue;
-      const c = p.clips.find(o => o.trackId === t.id && f >= o.start && f < T.end(o)), m = c && p.media[c.mediaId];
-      const src = m && source(c, m);
-      if (!src) continue;
-      const k = (c.fit === 'fill' ? Math.max : Math.min)(W / m.w, H / m.h), w = m.w * k, h = m.h * k;
-      const box = [(W - w) / 2, (H - h) / 2, w, h];
-      try { if (src.toVideoFrame) src.draw(x, ...box); else x.drawImage(src, ...box); } catch (_) { /* broken picture */ }
-    }
+  // Shrink a frame for the subject finder, which works at a low size anyway.
+  function forMask(src, m, pad) {
+    const k = 384 / Math.max(m.w, m.h), c = pad || document.createElement('canvas');
+    c.width = Math.round(m.w * k); c.height = Math.round(m.h * k);
+    const x = c.getContext('2d');
+    if (src.toVideoFrame) src.draw(x, 0, 0, c.width, c.height); else x.drawImage(src, 0, 0, c.width, c.height);
+    return c;
+  }
+
+  // Lets clips play louder than the original. Made on first use.
+  let audio = null;
+  function booster(el) {
+    if (!audio) { audio = new AudioContext(); }
+    const g = audio.createGain();
+    audio.createMediaElementSource(el).connect(g); g.connect(audio.destination);
+    return g;
   }
 
   class Player {
@@ -197,6 +199,8 @@
       this.project = T.create();
       this.frame = 0; this.playing = false;
       this.els = new Map();
+      this.masks = new Map();
+      this.composer = new global.DZCompose.Composer();
       this.canvas = null;
       this.onFrame = () => {}; this.onState = () => {};
       this.loop = this.loop.bind(this);
@@ -238,16 +242,20 @@
       p.clips.forEach(c => {
         const m = p.media[c.mediaId], tr = T.trackOf(p, c.trackId);
         if (!m || !tr || m.kind === 'image' || !files.has(m.id)) return;
-        const live = f >= c.start && f < T.end(c);
+        // `live` covers a clip still on screen while the next one comes in.
+        const live = f >= c.start && f < T.shownUntil(p, c), sounding = f < T.end(c);
         if (!live && !(c.start > f && c.start - f < ahead)) return;
         keep.add(c.id);
         const e = this.element(c), el = e.el;
-        el.muted = !!(c.muted || tr.muted);
-        el.volume = Math.max(0, Math.min(1, c.volume));
+        const gain = Math.max(0, T.gainAt(p, c, f));
+        el.muted = !!(c.muted || tr.muted || (live && !sounding));
+        if (c.volume > 1 && !e.gain) e.gain = booster(el);
+        if (e.gain) { e.gain.gain.value = gain; el.volume = 1; if (this.playing && audio.state === 'suspended') audio.resume(); }
+        else el.volume = Math.min(1, gain);
         if (el.playbackRate !== c.speed) el.playbackRate = c.speed;
         const t = Math.min(m.duration - .001, T.sourceTime(p, c, live ? f : c.start));
         if (live && this.playing) {
-          if (Math.abs(el.currentTime - t) > DRIFT && !el.seeking) el.currentTime = t;
+          if (Math.abs(el.currentTime - t) > DRIFT && !el.seeking && t < m.duration - .1) el.currentTime = t;
           if (el.paused && !el.ended) el.play().catch(() => {});
         } else {
           if (!el.paused) el.pause();
@@ -256,6 +264,7 @@
         }
       });
       [...this.els.keys()].forEach(id => { if (!keep.has(id)) this.drop(id); });
+      this.masks.forEach((_, id) => { if (!p.clips.some(c => c.id === id && c.cut)) this.masks.delete(id); });
       this.draw();
     }
 
@@ -263,7 +272,7 @@
       const p = this.project;
       return p.clips.some(c => {
         const e = this.els.get(c.id);
-        return e && this.frame >= c.start && this.frame < T.end(c) && !e.el.error && !e.el.ended && e.el.readyState < 3;
+        return e && this.frame >= c.start && this.frame < T.shownUntil(p, c) && !e.el.error && !e.el.ended && e.el.readyState < 3;
       });
     }
 
@@ -274,9 +283,33 @@
       // Keep the last picture on screen while a video is still finding its place.
       if (p.clips.some(c => {
         const t = T.trackOf(p, c.trackId), e = el(c);
-        return e && t.kind === 'video' && !t.hidden && f >= c.start && f < T.end(c) && e.readyState < 2 && !e.error;
+        return e && t.kind === 'video' && !t.hidden && f >= c.start && f < T.shownUntil(p, c) && e.readyState < 2 && !e.error;
       })) return;
-      compose(cv.getContext('2d'), cv.width, cv.height, p, f, (c, m) => m.kind === 'image' ? images.get(m.id) : el(c));
+      const picture = (c, m) => m.kind === 'image' ? images.get(m.id) : el(c);
+      this.composer.compose(cv.getContext('2d'), cv.width, cv.height, p, f, { picture, mask: c => this.mask(c, T.mediaOf(p, c), picture) });
+    }
+
+    // The current moment at full project size, for the Photo editor.
+    snapshot() {
+      const c = document.createElement('canvas'), p = this.project;
+      c.width = p.w; c.height = p.h;
+      const keep = this.canvas;
+      this.canvas = c; this.draw(); this.canvas = keep; this.draw();
+      return c;
+    }
+
+    // Newest subject mask for a clip. Asks for a fresh one when the picture has
+    // moved on; while playing, the mask can trail by a frame or two.
+    mask(c, m, picture) {
+      const src = picture(c, m), at = m.kind === 'image' ? 0 : src.currentTime;
+      let k = this.masks.get(c.id);
+      if (!k) this.masks.set(c.id, k = { at: null, busy: false, canvas: null });
+      if (k.at !== at && !k.busy && !k.failed) {
+        k.busy = true;
+        global.DZSeg.frame(forMask(src, m)).then(cv => { k.canvas = cv; k.at = at; k.busy = false; if (!this.playing) this.draw(); })
+          .catch(err => { console.warn('Subject finder unavailable:', err); k.busy = false; k.failed = true; });
+      }
+      return k.canvas;
     }
 
     seekTo(frame) {
@@ -312,6 +345,5 @@
       requestAnimationFrame(this.loop);
     }
   }
-  Player.compose = compose;
   global.DZPlayer = Player;
 })(window);

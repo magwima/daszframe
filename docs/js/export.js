@@ -149,6 +149,9 @@
     close() { this.buffers.return && this.buffers.return(); }
   }
 
+  // Round off peaks when several loud clips add up, instead of clipping hard.
+  const soft = (v) => { const a = Math.abs(v); return a <= .9 ? v : Math.sign(v) * (.9 + .1 * Math.tanh((a - .9) / .1)); };
+
   // Lets the page repaint. Unlike a timer, it is not slowed in a hidden tab.
   const breathe = () => new Promise(res => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); res(); }; c.port2.postMessage(0); });
 
@@ -161,13 +164,14 @@
     const W = size.w, H = size.h, bitrate = videoBits(W, H, fps);
     const total = T.duration(p) / p.fps, frames = Math.ceil(total * fps - 1e-6);
     const visible = (c) => { const t = T.trackOf(p, c.trackId); return t.kind === 'video' && !t.hidden; };
-    const heard = (c) => !c.muted && c.volume > 0 && !T.trackOf(p, c.trackId).muted && p.media[c.mediaId].kind !== 'image';
+    const heard = (c) => !c.muted && c.volume > 0 && !T.trackOf(p, c.trackId).muted && !T.isStill(p, c);
 
     // Check every file first, so problems show up before any waiting.
     const inputs = new Map(), voices = new Map(), pictures = new Map();
     let output = null;
     try {
       for (const c of p.clips) {
+        if (c.text) continue;
         const m = p.media[c.mediaId];
         if (!M.files.has(m.id)) throw new Error(`"${m.name}" is missing. Import it again or remove its clips.`);
         if (m.kind === 'image' || inputs.has(m.id)) continue;
@@ -181,12 +185,17 @@
         } catch (_) { throw new Error(`"${m.name}" plays here but can't be read for export. Convert it to MP4 (H.264) and import it again.`); }
         stop();
       }
+      const bare = p.clips.find(c => visible(c) && c.hideFaces && !global.DZTools.facesCover(p, c));
+      if (bare) throw new Error(`Faces are only tracked for part of "${p.media[bare.mediaId].name}". Select the clip and press Find faces again, so none show.`);
       const video = await B.getFirstEncodableVideoCodec(['avc', 'vp9', 'av1'], { width: W, height: H, bitrate });
       if (!video) throw new Error('This computer can’t encode video at that size. Try a smaller one.');
       const sound = p.clips.some(c => heard(c) && inputs.get(c.mediaId).audio);
       const audio = sound ? await B.getFirstEncodableAudioCodec(['aac', 'opus'], { numberOfChannels: 2, sampleRate: RATE, bitrate: 192000 }) : null;
       if (sound && !audio) throw new Error('This browser can’t encode sound. Use a recent version of Chrome or Edge.');
 
+      const texts = p.clips.filter(c => c.text && visible(c));
+      await global.DZCompose.loadFonts(texts.map(c => c.text.font));
+      const composer = new global.DZCompose.Composer(), masks = new Map();
       const canvas = new OffscreenCanvas(W, H), x = canvas.getContext('2d', { alpha: false });
       x.imageSmoothingQuality = 'high';
       const target = writable ? new B.StreamTarget(writable, { chunked: true }) : new B.BufferTarget();
@@ -209,11 +218,14 @@
             if (!a || from >= to) continue;
             let v = voices.get(c.id);
             if (!v) voices.set(c.id, v = new Voice(new B.AudioBufferSink(a), c, c.dur / p.fps));
-            const [l, r] = await v.take(to - from), g = c.volume, o = from - mixed;
-            for (let i = 0; i < l.length; i++) { L[o + i] += l[i] * g; R[o + i] += r[i] * g; }
+            const [l, r] = await v.take(to - from), o = from - mixed;
+            for (let i = 0; i < l.length; i++) {
+              const g = c.fadeIn || c.fadeOut ? T.gainAt(p, c, (from + i) / RATE * p.fps) : c.volume;
+              L[o + i] += l[i] * g; R[o + i] += r[i] * g;
+            }
             if (to === e) { v.close(); voices.delete(c.id); }
           }
-          for (let i = 0; i < n; i++) { L[i] = Math.max(-1, Math.min(1, L[i])); R[i] = Math.max(-1, Math.min(1, R[i])); }
+          for (let i = 0; i < n; i++) { L[i] = soft(L[i]); R[i] = soft(R[i]); }
           const buf = new AudioBuffer({ length: n, numberOfChannels: 2, sampleRate: RATE });
           buf.copyToChannel(L, 0); buf.copyToChannel(R, 1);
           await as.add(buf);
@@ -226,25 +238,33 @@
       function reader(c, i0) {
         const e = inputs.get(c.mediaId), m = p.media[c.mediaId];
         const times = [];
-        for (let i = i0; i < frames && i / fps * p.fps < T.end(c) - 1e-6; i++)
-          times.push(Math.max(e.first, Math.min(m.duration, T.sourceTime(p, c, i / fps * p.fps) + .25 / fps * c.speed)));
+        for (let i = i0; i < frames && i / fps * p.fps < T.shownUntil(p, c) - 1e-6; i++)
+          times.push(Math.max(e.first, Math.min(m.duration - .001, T.sourceTime(p, c, i / fps * p.fps) + .25 / fps * c.speed)));
         return { it: new B.VideoSampleSink(e.video).samplesAtTimestamps(times), sample: null };
       }
       let paint = performance.now();
       for (let i = 0; i < frames; i++) {
         stop();
         const f = i / fps * p.fps + 1e-6;
-        const now = p.clips.filter(c => visible(c) && f >= c.start && f < T.end(c));
+        const now = p.clips.filter(c => visible(c) && f >= c.start && f < T.shownUntil(p, c));
         // Clips fully covered by one above still step forward, to stay in time.
         for (const c of now) {
-          if (p.media[c.mediaId].kind === 'image') continue;
+          if (T.isStill(p, c)) continue;
           let r = pictures.get(c.id);
           if (!r) pictures.set(c.id, r = reader(c, i));
           const { value } = await r.it.next();
           if (value) { if (r.sample) r.sample.close(); r.sample = value; }
         }
         for (const [id, r] of pictures) if (!now.some(c => c.id === id)) { if (r.sample) r.sample.close(); r.it.return(); pictures.delete(id); }
-        global.DZPlayer.compose(x, W, H, p, f, (c, m) => m.kind === 'image' ? M.images.get(m.id) : (pictures.get(c.id) || {}).sample);
+        const picture = (c, m) => m.kind === 'image' ? M.images.get(m.id) : (pictures.get(c.id) || {}).sample;
+        for (const c of now) {
+          if (!c.cut) continue;
+          const m = p.media[c.mediaId], src = picture(c, m);
+          if (!src || (m.kind === 'image' && masks.has(c.id))) continue;
+          try { masks.set(c.id, await global.DZSeg.frame(M.forMask(src, m))); }
+          catch (_) { throw new Error('The background remover could not start. Check your connection and try again.'); }
+        }
+        composer.compose(x, W, H, p, f, { picture, mask: c => masks.get(c.id) });
         if (as) await mixTo(Math.min(samples, Math.round((i + 1) / fps * RATE)));
         await vs.add(i / fps, 1 / fps);
         if (performance.now() - paint > 60) { onProgress((i + 1) / frames); await breathe(); paint = performance.now(); }

@@ -18,13 +18,24 @@ The opening screen. Photo is at `#photo` and Spotlight at `#spotlight`.
   below the bottom one to make a new track. Film strips and waveforms show what is in each clip.
 - **Editing** — split, trim by the edges, reorder, duplicate, copy and paste, delete, undo and redo.
   **Magnet** keeps the main track free of gaps; **Snap** lines clips up with each other and the playhead.
-- **Clip settings** — speed (0.25× to 4×), volume, mute, fit or fill, and separate audio.
+- **Text** — nine styles, eleven fonts, colours, outline, box and shadow. Drag, resize and turn it on the picture.
+- **Captions** — type or paste what is said, then tap along to time it, or open an `.srt` file. Restyle all
+  captions together and save them back as `.srt`. There is no automatic speech recognition yet.
+- **Overlays** — move, resize, turn, mirror and fade any clip, with keyframes and one-click slow zooms.
+- **Looks and effects** — the film looks from Photo, ten adjustments, blur, grain, colour split, pixelate,
+  scan lines, shake and mirror.
+- **Transitions and animations** — eight transitions between clips, plus in and out animations.
+- **People** — remove or blur the background, green screen, blur faces, or keep a face in the middle.
+  Face tracking can miss faces that are turned away, so check before sharing.
+- **Sound** — volume up to 200%, fades, separate audio, voice recording, and beat finding with cuts to the beat.
+- **Speed** — 0.25× to 4× without changing pitch, and freeze frames.
+- **Photo link** — send any frame to Photo, and any finished picture back with **Use in video**.
 - **Preview** — real-time playback of every track, in 16:9, 9:16, 1:1, 4:5 or the shape of your first clip.
 - **Autosave** — the project and its files are kept in this browser and reopen by themselves.
 - **Export** — MP4 at 720p, 1080p or the original size, 30 or 60 frames a second, with no watermark.
   Every frame is read from your original files, so a slow computer never drops frames. Needs a recent
   Chrome or Edge; there the file is saved straight to disk, so long videos don't fill up memory.
-- **Not there yet** — text, resizable overlays, transitions and effects.
+- **Not there yet** — automatic captions, reverse playback, and moving a project to another computer.
 
 | Key | Action | Key | Action |
 |-----|--------|-----|--------|
@@ -79,6 +90,9 @@ Badges can be moved, resized and labelled, then exported as PNG.
 | `docs/` | The app. GitHub Pages serves this folder as the website. |
 | `docs/app.js` | User interface (React, no build step). |
 | `docs/js/timeline.js` | Video timeline rules (cut, trim, move, snap), with no interface code. |
+| `docs/js/compose.js` | Draws one moment of the video: text, looks, effects, animations, transitions. Shared by preview and export. |
+| `docs/js/tools.js` | Face tracking, beat finding, caption files, voice recording. |
+| `docs/js/panels.js` | Video side panels: text, captions, clip settings. |
 | `docs/js/media.js` | Video import, film strips, waveforms, storage and playback. |
 | `docs/js/export.js` | Video export: frame reading, sound mixing and MP4 encoding. |
 | `docs/js/video.js` | Video editor screen. |

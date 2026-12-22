@@ -5,7 +5,7 @@
 (function (global) {
   'use strict';
   const { createElement: h, useState, useRef, useEffect, useLayoutEffect, useReducer } = React;
-  const T = global.DZTimeline, M = global.DZMedia;
+  const T = global.DZTimeline, M = global.DZMedia, C = global.DZCompose, P = global.DZPanels, Z = global.DZTools;
 
   const HEAD = 108, RULER = 26, NEW_ROW = 22, SNAP_PX = 8, MIN_PPS = 1, MAX_PPS = 900;
   const ROW = { video: 58, audio: 46 };
@@ -17,7 +17,7 @@
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
   // Kept outside React so switching to Photo and back loses nothing.
-  const store = { project: T.create(), past: [], future: [], key: null, at: 0, loaded: null, clipboard: [], pps: 60 };
+  const store = { project: T.create(), past: [], future: [], key: null, at: 0, loaded: null, clipboard: [], pps: 60, inbox: [] };
   const player = new global.DZPlayer();
 
   function matchShape(p) {
@@ -41,6 +41,19 @@
       x.scale(dpr, dpr);
       if (!a) return;
       const at = (px) => clip.in + (px + from) / pps * clip.speed;
+      const marks = () => {
+        if (!m.beats) return;
+        x.fillStyle = 'rgba(238,234,228,.75)';
+        m.beats.forEach(t => { const q = (t - clip.in) / clip.speed * pps - from; if (q >= 0 && q < w) x.fillRect(q, 0, 1, 7); });
+      };
+      const fades = () => {
+        const full = clip.dur / p.fps * pps;
+        x.fillStyle = 'rgba(7,7,7,.55)';
+        [[clip.fadeIn, 0, 1], [clip.fadeOut, full, -1]].forEach(([s, at, d]) => {
+          if (!s) return;
+          x.beginPath(); x.moveTo(at - from, 0); x.lineTo(at - from + d * s * pps, 0); x.lineTo(at - from, height); x.fill();
+        });
+      };
       const wave = (top, hgt, colour) => {
         if (!a.peaks) return;
         x.fillStyle = colour;
@@ -53,7 +66,7 @@
           x.fillRect(i, top + hgt - v, 1.4, v);
         }
       };
-      if (kind === 'audio') return wave(4, height - 8, '#8fd0a9');
+      if (kind === 'audio') { wave(4, height - 8, '#8fd0a9'); marks(); fades(); return; }
       if (a.thumbs.length) {
         const t0 = a.thumbs[0].img, tw = t0.width * height / t0.height;
         for (let i = Math.floor(from / tw); i * tw < to; i++) {
@@ -65,6 +78,7 @@
       if (a.peaks && !clip.muted) {
         x.fillStyle = 'rgba(7,7,7,.62)'; x.fillRect(0, height - 15, w, 15);
         wave(height - 14, 13, '#e8d5a3');
+        fades();
       }
     }, [clip, pps, from, to, height, version, p.media]);
     return h('canvas', { ref, className: 'vt-art', style: { left: from, width: w, height } });
@@ -95,9 +109,11 @@
     return h('canvas', { ref, style: { width, height: RULER, display: 'block' } });
   }
 
-  function Preview({ p }) {
-    const box = useRef(null), cv = useRef(null);
+  // The picture, with handles to move, size and turn the selected clip on it.
+  function Preview({ p, clip, onPick, onPlace, onType, apiRef, hint }) {
+    const box = useRef(null), cv = useRef(null), frameRef = useRef(null);
     const [size, setSize] = useState({ w: 0, h: 0 });
+    const [guide, setGuide] = useState(null);
     useEffect(() => {
       const ro = new ResizeObserver(() => {
         const r = box.current.getBoundingClientRect(), k = Math.min((r.width - 24) / p.w, (r.height - 24) / p.h);
@@ -113,17 +129,73 @@
       player.setCanvas(cv.current);
     }, [size]);
     useEffect(() => () => { player.canvas = null; }, []);
-    return h('div', { className: 'vt-preview', ref: box },
-      h('canvas', { ref: cv, style: size, 'aria-label': 'Video preview' }),
-      !p.clips.length && h('p', { className: 'vt-preview-hint' }, Object.keys(p.media).length
-        ? 'Drag something from Media onto the timeline, or press its + button.'
-        : 'Import video, music or pictures to begin. Your files stay on this device.'));
-  }
 
-  function Slider({ label, value, min, max, step, show, onChange, disabled }) {
-    return h('label', { className: 'vt-field' }, h('span', null, label),
-      h('input', { type: 'range', min, max, step, value, disabled, onChange: e => onChange(+e.target.value) }),
-      h('output', null, show));
+    // Follow the clip while the playhead moves, without going through React.
+    function paint() {
+      const el = frameRef.current, q = player.project, c = clip && q.clips.find(o => o.id === clip.id), f = player.frame;
+      if (!el) return;
+      const show = c && T.trackOf(q, c.trackId).kind === 'video' && T.mediaOf(q, c) && f >= c.start && f < T.end(c) && !player.playing && !T.isLocked(q, c);
+      el.style.display = show ? 'block' : 'none';
+      if (!show) return;
+      const b = C.boxOf(q, c, f, size.w, size.h), w = b.w * b.scale, hh = b.h * b.scale;
+      // On a clip that fills the frame, the turn handle sits inside it.
+      el.classList.toggle('tall', b.cy + hh / 2 + 24 > size.h);
+      Object.assign(el.style, { width: w + 'px', height: hh + 'px', transform: `translate(${b.cx - w / 2}px, ${b.cy - hh / 2}px) rotate(${b.rot}deg)` });
+    }
+    apiRef.current = paint;
+    useLayoutEffect(paint);
+
+    function drag(e, c, mode) {
+      const r = cv.current.getBoundingClientRect(), f = player.frame, at = T.placeAt(c, f), b = C.boxOf(p, c, f, size.w, size.h);
+      const mx = (ev) => ev.clientX - r.left - b.cx, my = (ev) => ev.clientY - r.top - b.cy;
+      const x0 = mx(e), y0 = my(e), d0 = Math.hypot(x0, y0) || 1, a0 = Math.atan2(y0, x0);
+      let upd = null;
+      const move = (ev) => {
+        const dx = mx(ev), dy = my(ev);
+        if (!upd && Math.hypot(dx - x0, dy - y0) < 3) return;
+        if (mode === 'move') {
+          let x = at.x + (dx - x0) / size.w, y = at.y + (dy - y0) / size.h;
+          const sx = !ev.altKey && Math.abs(x * size.w) < 6, sy = !ev.altKey && Math.abs(y * size.h) < 6;
+          upd = { x: sx ? 0 : x, y: sy ? 0 : y };
+          setGuide({ x: sx, y: sy });
+        } else if (mode === 'size') upd = { scale: clamp(at.scale * Math.hypot(dx, dy) / d0, .02, 20) };
+        else {
+          let a = at.rot + (Math.atan2(dy, dx) - a0) * 180 / Math.PI;
+          a = ((a + 180) % 360 + 360) % 360 - 180;
+          const near = Math.round(a / 90) * 90;
+          upd = { rot: !ev.altKey && Math.abs(a - near) < 4 ? near : Math.round(a) };
+        }
+        onPlace(c, upd, false);
+      };
+      const stop = (keep) => {
+        global.removeEventListener('pointermove', move); global.removeEventListener('pointerup', up); global.removeEventListener('pointercancel', cancel); global.removeEventListener('keydown', esc, true);
+        setGuide(null);
+        if (upd) onPlace(c, keep ? upd : null, true);
+      };
+      const up = () => stop(true), cancel = () => stop(false);
+      const esc = (ev) => { if (ev.key === 'Escape') { ev.stopImmediatePropagation(); stop(false); } };
+      global.addEventListener('pointermove', move); global.addEventListener('pointerup', up); global.addEventListener('pointercancel', cancel); global.addEventListener('keydown', esc, true);
+    }
+    function press(e) {
+      if (e.button) return;
+      e.preventDefault();
+      if (document.activeElement) document.activeElement.blur();
+      player.pause();
+      const r = cv.current.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+      // Stay on the selected clip if the press is inside it.
+      const own = clip && !T.isLocked(p, clip) && C.hit({ ...p, tracks: p.tracks.filter(t => t.id === clip.trackId), clips: [clip] }, player.frame, size.w, size.h, x, y);
+      const c = own || C.hit(p, player.frame, size.w, size.h, x, y);
+      onPick(c);
+      if (c) drag(e, c, 'move');
+    }
+    return h('div', { className: 'vt-preview', ref: box, onPointerDown: press, onDoubleClick: () => clip && clip.text && onType() },
+      h('div', { className: 'vt-screen', style: size },
+        h('canvas', { ref: cv, style: size, 'aria-label': 'Video preview' }),
+        guide && guide.x && h('i', { className: 'vt-guide v' }), guide && guide.y && h('i', { className: 'vt-guide h' }),
+        h('div', { className: 'vt-frame', ref: frameRef },
+          ['nw', 'ne', 'se', 'sw'].map(k => h('b', { key: k, className: k, onPointerDown: e => { e.preventDefault(); e.stopPropagation(); drag(e, clip, 'size'); } })),
+          h('b', { className: 'turn', title: 'Turn', onPointerDown: e => { e.preventDefault(); e.stopPropagation(); drag(e, clip, 'turn'); } }))),
+      hint && h('p', { className: 'vt-preview-hint' }, hint));
   }
 
   // ── Export window ──────────────────────────────────────────────────────────
@@ -213,7 +285,7 @@
   }
 
   // ══ Editor ═════════════════════════════════════════════════════════════════
-  function Editor() {
+  function Editor({ onPhoto }) {
     const [, render] = useReducer(n => n + 1, 0);
     const [version, artChanged] = useReducer(n => n + 1, 0);
     const [sel, setSel] = useState([]);
@@ -227,6 +299,11 @@
     const [height, setHeight] = useState(() => clamp(Math.round(global.innerHeight * .4), 210, 400));
     const [confirmNew, setConfirmNew] = useState(false);
     const [exporting, setExporting] = useState(false);
+    const [left, setLeft] = useState('media'), [tab, setTab] = useState('frame'), [allCaptions, setAllCaptions] = useState(true);
+    const [job, setJob] = useState(null);       // {label, cancel} while a tool is working
+    const [rec, setRec] = useState(null);       // voice recording in progress
+    const placeRef = useRef(null), wordsRef = useRef(null), recRef = useRef(null);
+    const [, tickSettings] = useReducer(n => n + 1, 0);
     const [fileOver, setFileOver] = useState(false);
     const fileRef = useRef(null), scrollRef = useRef(null), headRef = useRef(null), timeRef = useRef(null), scrubRef = useRef(null);
     const dragRef = useRef(null), binRef = useRef(null), zoomAt = useRef(null), alive = useRef(true);
@@ -271,13 +348,15 @@
       store.loaded.then(() => {
         store.ready = true;
         if (!alive.current) return;
+        C.loadFonts(store.project.clips.filter(c => c.text).map(c => c.text.font)).then(redraw);
+        if (store.inbox.length) importFiles(store.inbox.splice(0), { frame: T.duration(store.project) });
         Object.values(store.project.media).forEach(m => M.prepare(m, () => alive.current && artChanged()));
         const lost = Object.values(store.project.media).filter(m => !M.files.has(m.id)).length;
         if (store.noSave) setNotice('This browser is blocking storage, so your project will be lost when you close the tab.');
         else if (lost) setNotice(`${plural(lost, 'file')} could not be found in browser storage. Import again to replace.`);
         render();
       });
-      return () => { alive.current = false; player.pause(); };
+      return () => { alive.current = false; player.pause(); if (recRef.current) recRef.current.cancel(); recRef.current = null; };
     }, []);
     useEffect(() => {
       if (!store.ready || store.noSave) return;
@@ -288,6 +367,7 @@
       if (alive.current) setNotice('Browser storage is full, so the newest changes are not being saved. Remove large files from Media to free space.');
     }
 
+    const keyedRef = useRef(0);
     // ── Playhead: moved directly, not through React, so playback stays light ──
     function paintPlayhead(frame) {
       const x = frame * ppsRef.current / store.project.fps;
@@ -301,6 +381,9 @@
         scrubRef.current.setAttribute('aria-valuenow', Math.floor(frame));
         scrubRef.current.setAttribute('aria-valuetext', T.timecode(store.project, Math.floor(frame)));
       }
+      if (placeRef.current) placeRef.current();
+      // The settings show values at the playhead, so keyframed clips need a refresh.
+      if (!player.playing && keyedRef.current && keyedRef.current !== Math.floor(frame) + 1) { keyedRef.current = Math.floor(frame) + 1; tickSettings(); }
       const s = scrollRef.current;
       if (s && player.playing) {
         const w = s.clientWidth - HEAD;
@@ -401,6 +484,84 @@
       setSel([]); setConfirmNew(false); setNotice(''); render();
     }
 
+    // ── Text, tools and voice ────────────────────────────────────────────────
+    const redraw = () => { player.draw(); if (placeRef.current) placeRef.current(); };
+    function openLeft(id) { setLeft(id); if (id !== 'media') C.loadFonts(C.FONTS.map(f => f[0])).then(redraw); }
+    function addText(style) {
+      const [next, id] = T.addText(p, now(), { ...C.TEXT_DEFAULTS, ...style.text, value: 'Your text' }, style.animIn && { animIn: style.animIn });
+      commit(next); setSel([id]); setTab('text');
+      setTimeout(() => { if (wordsRef.current) { wordsRef.current.focus(); wordsRef.current.select(); } });
+    }
+    const captionStyle = () => {
+      const t = p.tracks.find(x => x.role === 'captions'), c = t && T.clipsOn(p, t.id)[0];
+      return c ? [c.text, { x: c.x || 0, y: c.y === undefined ? .36 : c.y, animIn: c.animIn }] : [{ ...C.TEXT_DEFAULTS, ...C.CAPTION_STYLE }, { x: 0, y: .36 }];
+    };
+    function setCaptionLines(lines) {
+      const [text, place] = captionStyle();
+      commit(T.setCaptions(p, lines, text, place)); setSel([]);
+      C.loadFonts([text.font]).then(redraw);
+    }
+    function addCaption() {
+      const at = player.frame / p.fps, lines = T.captionLines(p);
+      if (lines.some(l => at >= l.from - .001 && at < l.to - .001)) return setNotice('There is already a caption at the playhead.');
+      const next = lines.filter(l => l.from > at).reduce((m, l) => Math.min(m, l.from), Infinity);
+      setCaptionLines([...lines, { from: at, to: Math.min(at + 2, next), text: 'New caption' }]);
+    }
+    async function runTool(label, work) {
+      const ac = new AbortController();
+      const show = (u) => alive.current && setJob({ label: u === undefined ? label : `${label}, ${Math.round(u * 100)}%`, cancel: () => ac.abort() });
+      show();
+      try { await work(show, ac.signal); }
+      catch (err) { if (err.name !== 'AbortError') { console.warn(label, err); if (alive.current) setNotice(`${label} didn't work. ${err.message || ''}`); } }
+      if (alive.current) setJob(null);
+    }
+    // The project may have changed while a tool ran, so add to the newest one.
+    const addToMedia = (id, upd) => { const q = store.project; if (q.media[id]) commit({ ...q, media: { ...q.media, [id]: { ...q.media[id], ...upd } } }); };
+    const trackFaces = (c) => runTool('Finding faces', async (show, signal) => { const { faces, path } = await Z.trackFaces(p, c, show, signal); addToMedia(c.mediaId, { faces, path }); });
+    const findBeats = (m) => runTool('Finding beats', async () => addToMedia(m.id, { beats: await Z.findBeats(m) }));
+    function cutToBeats(c, every) {
+      const all = T.clipBeats(p, c).filter((_, i) => i % every === 0), next = T.cutToBeats(p, all);
+      if (next === p) setNotice('Nothing to change. Add clips to the main track under the music first.'); else commit(next);
+    }
+
+    const toFile = (cv, name) => new Promise(res => cv.toBlob(b => res(new File([b], name, { type: 'image/png' })), 'image/png'));
+    async function freezeFrame() {
+      const f = now(), ids = cutTargets(), c = p.clips.find(o => ids.includes(o.id) && f > o.start && f < T.end(o) && !T.isStill(p, o) && T.trackOf(p, o.trackId).kind === 'video');
+      const e = c && player.els.get(c.id);
+      if (!e || e.el.readyState < 2) return setNotice('Move the playhead over a video clip to freeze it.');
+      const m = p.media[c.mediaId], cv = document.createElement('canvas');
+      cv.width = m.w; cv.height = m.h; cv.getContext('2d').drawImage(e.el, 0, 0, m.w, m.h);
+      const pic = await M.importFile(await toFile(cv, `Still from ${m.name.replace(/\.[^.]+$/, '')}.png`));
+      if (!store.noSave) M.saveFile(pic.id).catch(saveFailed);
+      const q = store.project;
+      commit(T.freeze({ ...q, media: { ...q.media, [pic.id]: pic } }, c.id, f, pic.id, 2));
+      M.prepare(pic, () => alive.current && artChanged());
+    }
+    async function frameToPhoto() { player.pause(); onPhoto(await toFile(player.snapshot(), `${p.name} frame.png`)); }
+
+    async function record() {
+      if (recRef.current) {
+        const r = recRef.current;
+        recRef.current = null; setRec(null); player.pause();
+        const file = await r.stop();
+        if (file.size) importFiles([file], { frame: r.at });
+        return;
+      }
+      if (rec) return;
+      setRec({ waiting: true });
+      try {
+        const r = await Z.recorder();
+        if (!alive.current) return r.cancel();
+        player.pause();
+        await r.start();
+        r.at = now(); recRef.current = r; setRec({ from: performance.now() });
+        if (total && player.frame < total - 1) player.play();
+      } catch (err) {
+        setRec(null);
+        setNotice(err.name === 'NotAllowedError' ? 'The microphone is blocked. Allow it for this site in your browser, then try again.' : 'No microphone was found. Plug one in and try again.');
+      }
+    }
+
     // ── Edits ────────────────────────────────────────────────────────────────
     const now = () => Math.floor(player.frame);
     // With nothing selected, cuts go to the main track, so music is left whole.
@@ -432,6 +593,12 @@
       const [next, made] = T.paste(p, clips, at);
       if (made.length) { commit(next); setSel(made); }
     }
+    function placeClip(c, upd, done) {
+      const next = upd ? T.setPlace(p, c.id, player.frame, upd) : p;
+      const all = upd && allCaptions && T.trackOf(p, c.trackId).role === 'captions' ? { ...p, clips: p.clips.map(o => o.trackId === c.trackId ? { ...o, ...upd } : o) } : next;
+      if (done) { if (upd) commit(all); else player.setProject(p); } else player.setProject(all);
+      if (placeRef.current) placeRef.current();
+    }
     const duplicate = () => sel.length && paste(T.copy(p, sel), Math.max(...picked.map(T.end)));
 
     const keyRef = useRef(null);
@@ -439,7 +606,7 @@
       const el = e.target, tag = el.tagName, mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
       if (/^(TEXTAREA|SELECT)$/.test(tag) || (tag === 'INPUT' && el.type !== 'range')) return;
       if (tag === 'INPUT' && /^(arrow|home|end)/.test(k)) return;
-      if (exporting) return;
+      if (exporting || rec) { if (rec && k === ' ') { e.preventDefault(); record(); } return; }
       if (confirmNew) { if (k === 'escape') setConfirmNew(false); return; }
       if (dragRef.current) { if (k === 'escape') dragRef.current.cancel(); return; }
       if (k === ' ' && tag === 'BUTTON' && el.matches(':focus-visible')) return;
@@ -624,27 +791,32 @@
     const tool = (label, title, onClick, o = {}) => h('button', { className: `btn xs ghost${o.on ? ' act' : ''}`, title, onClick, disabled: o.off, 'aria-pressed': o.on === undefined ? undefined : !!o.on }, label);
 
     function clipBox(c, row, ghost) {
-      const m = p.media[c.mediaId];
+      const m = T.mediaOf(p, c), isText = !!c.text;
       const left = ghost ? ghost.x : c.start * ppf, width = c.dur * ppf, h1 = row.h;
       if (!ghost && (left > view.x + view.w + 200 || left + width < view.x - 200)) return null;
       const from = clamp(view.x - 200 - left, 0, width), to = clamp(view.x + view.w + 200 - left, 0, width);
       const on = sel.includes(c.id), held = live && live.ids.includes(c.id), slot = held && live.ghost && !ghost;
-      const cls = ['vt-clip', row.t.kind, on && 'on', slot && 'slot', ghost && 'ghost', held && live.trim && 'held', (row.t.hidden || (row.t.kind === 'audio' && (row.t.muted || c.muted))) && 'off', !M.files.has(c.mediaId) && 'lost'];
+      const cls = ['vt-clip', row.t.kind, on && 'on', slot && 'slot', ghost && 'ghost', held && live.trim && 'held', (row.t.hidden || (row.t.kind === 'audio' && (row.t.muted || c.muted))) && 'off', isText ? 'text' : !M.files.has(c.mediaId) && 'lost'];
       return h('div', { key: ghost ? 'ghost' : c.id, className: cls.filter(Boolean).join(' '), style: { left, width, height: h1, top: ghost ? ghost.y : row.y },
-          title: ghost ? undefined : m.name, 'data-clip': c.id, onPointerDown: ghost ? undefined : e => grabClip(e, c) },
-        !slot && h(ClipArt, { p, clip: c, kind: row.t.kind, pps, from, to, height: h1 - 2, version }),
+          title: ghost ? undefined : isText ? c.text.value : m.name, 'data-clip': c.id, onPointerDown: ghost ? undefined : e => grabClip(e, c) },
+        !slot && !isText && h(ClipArt, { p, clip: c, kind: row.t.kind, pps, from, to, height: h1 - 2, version }),
         !slot && width > 44 && h('span', { className: 'vt-clip-name', style: { left: Math.max(0, view.x - left) } },
-          held && live.trim ? T.timecode(p, live.trim) : m.name, c.speed !== 1 && h('b', null, `${c.speed}×`), row.t.kind === 'video' && c.muted && h('b', null, 'muted')),
+          held && live.trim ? T.timecode(p, live.trim) : isText ? c.text.value : m.name, c.speed !== 1 && h('b', null, `${c.speed}×`), row.t.kind === 'video' && c.muted && !isText && h('b', null, 'muted')),
+        !slot && !ghost && c.trans && T.before(p, c) && h('u', { className: 'vt-trans', style: { width: T.transFrames(c) * ppf }, title: 'Transition' }),
+        !slot && !ghost && c.keys && c.keys.map(k => k.f >= 0 && k.f < c.dur && h('s', { key: k.f, className: 'vt-key', style: { left: k.f * ppf } })),
         !ghost && !row.t.locked && ['start', 'end'].map(side => h('i', { key: side, className: `vt-edge ${side}`, onPointerDown: e => grabEdge(e, c, side) })));
     }
 
     const media = Object.values(p.media);
-    const bin = h('section', { className: 'vt-bin', 'aria-label': 'Media' },
-      h('div', { className: 'vt-bar' }, h('h2', null, 'Media'),
-        h('button', { className: 'btn xs pri', onClick: () => fileRef.current.click(), disabled: !!busy }, busy || 'Import files'),
+    const tabs = h('div', { className: 'vt-tabs', role: 'tablist' }, [['media', 'Media'], ['text', 'Text'], ['captions', 'Captions']].map(([id, name]) => h('button', { key: id, role: 'tab', 'aria-selected': left === id, className: left === id ? 'on' : '', onClick: () => openLeft(id) }, name)));
+    const bin = h('section', { className: 'vt-bin', 'aria-label': 'Add to the video' }, tabs,
+      left === 'text' && h(P.TextPanel, { onAdd: addText }),
+      left === 'captions' && h(P.CaptionPanel, { p, total, player, say: setNotice, onLines: setCaptionLines, onAddOne: addCaption, onEdit: (id, value) => commit(T.patch(p, id, { text: { ...p.clips.find(c => c.id === id).text, value } }), 'text' + id), onJump: c => { goTo(c.start); setSel([c.id]); setTab('text'); } }),
+      left === 'media' && h('div', { className: 'vt-import' },
+        h('button', { className: 'btn sm pri full', onClick: () => fileRef.current.click(), disabled: !!busy }, busy || 'Import files'),
         h('input', { ref: fileRef, type: 'file', multiple: true, accept: 'video/*,audio/*,image/*', hidden: true,
           onChange: e => { importFiles(e.target.files); e.target.value = ''; } })),
-      h('div', { className: 'vt-bin-list' },
+      left === 'media' && h('div', { className: 'vt-bin-list' },
         !media.length && h('button', { className: 'vt-drop', onClick: () => fileRef.current.click() }, 'Drop video, music and pictures here, or click to choose'),
         media.map(m => {
           const a = M.art.get(m.id), uses = p.clips.filter(c => c.mediaId === m.id).length;
@@ -659,28 +831,9 @@
         })));
 
     const one = picked.length === 1 ? picked[0] : null;
-    function settings() {
-      if (!picked.length) return h('p', { className: 'vt-hint' }, 'Select a clip to change its speed, volume or framing.');
-      if (!one) return h('p', { className: 'vt-hint' }, `${picked.length} clips selected. Drag one to move them together, or press Delete to remove them.`);
-      const m = p.media[one.mediaId], t = T.trackOf(p, one.trackId), a = M.art.get(m.id), off = !!t.locked;
-      const set = (upd, key) => commit(T.patch(p, one.id, upd), key && key + one.id);
-      const sound = m.kind !== 'image' && !(a && a.sound === 'no');
-      const up = T.shiftTrack(p, one.id, -1) !== p, down = T.shiftTrack(p, one.id, 1) !== p;
-      return h(React.Fragment, null,
-        h('p', { className: 'vt-clip-title' }, m.name),
-        h('dl', { className: 'vt-facts' }, h('dt', null, 'Track'), h('dd', null, T.trackName(p, t.id)), h('dt', null, 'Starts'), h('dd', null, T.timecode(p, one.start)), h('dt', null, 'Length'), h('dd', null, T.timecode(p, one.dur))),
-        off && h('p', { className: 'vt-hint' }, 'This track is locked. Unlock it to edit the clip.'),
-        m.kind !== 'image' && h(Slider, { label: 'Speed', min: -2, max: 2, step: .1, value: Math.log2(one.speed), show: `${one.speed}×`, disabled: off,
-          onChange: v => commit(T.setSpeed(p, one.id, Math.round(2 ** v * 100) / 100), 'speed' + one.id) }),
-        sound && h(Slider, { label: 'Volume', min: 0, max: 1, step: .01, value: one.volume, show: `${Math.round(one.volume * 100)}%`, disabled: off || one.muted, onChange: v => set({ volume: v }, 'volume') }),
-        sound && h('label', { className: 'vt-check' }, h('input', { type: 'checkbox', checked: one.muted, disabled: off, onChange: e => set({ muted: e.target.checked }) }), 'Mute this clip'),
-        t.kind === 'video' && h('div', { className: 'vt-pair', role: 'group', 'aria-label': 'Framing' },
-          [['fit', 'Fit whole picture'], ['fill', 'Fill the frame']].map(([id, name]) => h('button', { key: id, className: `chip${one.fit === id ? ' on' : ''}`, 'aria-pressed': one.fit === id, disabled: off, onClick: () => set({ fit: id }) }, name))),
-        h('div', { className: 'vt-actions' },
-          t.kind === 'video' && sound && !one.muted && h('button', { className: 'btn sm', disabled: off, onClick: () => commit(T.detachAudio(p, one.id)) }, 'Separate audio'),
-          h('button', { className: 'btn sm', disabled: off || !up, onClick: () => commit(T.shiftTrack(p, one.id, -1)) }, 'Move up a track'),
-          h('button', { className: 'btn sm', disabled: off || !down, onClick: () => commit(T.shiftTrack(p, one.id, 1)) }, 'Move down a track')));
-    }
+    keyedRef.current = one ? keyedRef.current || 1 : 0;
+    const settings = one ? h(P.Settings, { p, clip: one, frame: player.frame, commit, tab, setTab, busy: job, redraw, wordsRef, allCaptions, setAllCaptions, trackFaces, findBeats, cutToBeats })
+      : h('div', { className: 'vt-side-body' }, h('p', { className: 'vt-hint' }, !picked.length ? 'Select a clip to change its size, look, motion or sound.' : `${picked.length} clips selected. Drag one to move them together, or press Delete to remove them.`));
 
     const shapeId = (SHAPES.find(s => s.w === p.w && s.h === p.h) || { id: 'clip' }).id;
     const contentW = Math.max(view.w, T.duration(shown) * ppf + view.w * .5);
@@ -704,13 +857,15 @@
               } }, SHAPES.map(s => h('option', { key: s.id, value: s.id }, s.name)), h('option', { value: 'clip' }, 'Match first clip')),
             h('button', { className: 'btn xs ghost', onClick: () => p.clips.length || media.length ? setConfirmNew(true) : startNew() }, 'New video'),
             h('button', { className: 'btn xs pri', disabled: !total, onClick: () => { player.pause(); setExporting(true); } }, 'Export')),
-          h(Preview, { p }),
+          h(Preview, { p, clip: one, apiRef: placeRef, onPick: c => setSel(c ? [c.id] : []), onPlace: placeClip, onType: () => { setTab('text'); setTimeout(() => wordsRef.current && wordsRef.current.focus()); },
+            hint: !p.clips.length && (media.length ? 'Drag something from Media onto the timeline, or press its + button.' : 'Import video, music or pictures to begin. Your files stay on this device.') }),
           h('div', { className: 'vt-transport' },
             tool('⏮', 'Go to start (Home)', () => goTo(0)),
             h('button', { className: 'btn pri vt-play', onClick: () => player.toggle(), disabled: !total, title: 'Play or pause (Space)' }, playing ? 'Pause' : 'Play'),
             tool('⏭', 'Go to end (End)', () => goTo(total)),
-            h('span', { className: 'vt-time' }, h('b', { ref: timeRef }, '00:00:00'), ` / ${T.timecode(p, total)}`))),
-        h('section', { className: 'vt-side', 'aria-label': 'Clip settings' }, h('div', { className: 'vt-bar' }, h('h2', null, 'Clip')), h('div', { className: 'vt-side-body' }, settings()))),
+            h('span', { className: 'vt-time' }, h('b', { ref: timeRef }, '00:00:00'), ` / ${T.timecode(p, total)}`),
+            h('button', { className: 'btn xs ghost', disabled: !total, title: 'Open this frame in the Photo editor', onClick: frameToPhoto }, 'Frame to Photo'))),
+        h('section', { className: 'vt-side', 'aria-label': 'Clip settings' }, settings)),
 
       h('section', { className: 'vt-timeline', style: { height }, 'aria-label': 'Timeline' },
         h('div', { className: 'vt-grip', onPointerDown: resizePanel }),
@@ -721,6 +876,9 @@
           tool('Trim right', 'Remove everything after the playhead in this clip (W)', () => trimToPlayhead('end'), { off: !total }),
           tool('Duplicate', 'Duplicate (Ctrl+D)', duplicate, { off: !sel.length }),
           tool('Delete', 'Delete (Del). Shift+Del also closes the gap on overlay and audio tracks', () => remove(false), { off: !sel.length }),
+          tool('Freeze', 'Hold this moment as a 2 second still', freezeFrame, { off: !total }),
+          h('i', { className: 'tsep' }),
+          h('button', { className: `btn xs ghost${rec ? ' vt-rec' : ''}`, disabled: !!(rec && rec.waiting), title: 'Record your voice at the playhead. Headphones keep the video out of the recording', onClick: record }, rec ? rec.waiting ? 'Waiting for microphone' : 'Stop recording' : 'Record voice'),
           h('span', { style: { flex: 1 } }),
           tool('Magnet', 'Main track closes its own gaps', () => commit(T.tidy({ ...p, magnet: !p.magnet })), { on: p.magnet }),
           tool('Snap', 'Snap to clips and playhead (N). Hold Alt while dragging to ignore', () => setSnapOn(v => !v), { on: snapOn }), h('i', { className: 'tsep' }),
@@ -782,5 +940,6 @@
     return h('canvas', { ref, width: 88, height: 56, className: 'vt-thumb' });
   }
 
-  global.DZVideo = { Editor };
+  // Pictures sent over from the Photo editor wait here until this screen opens.
+  global.DZVideo = { Editor, receive: (file) => { store.inbox.push(file); } };
 })(window);

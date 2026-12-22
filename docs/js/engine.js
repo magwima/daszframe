@@ -545,5 +545,5 @@
     return { size, data: data.slice(0, size * size * size) };
   }
 
-  global.DZ = { img, preload, layerSources, renderComposite, renderLayer, drawCover, blurredCopy, parseCube, needsColor, curveFn, curveIdentity, MIX_BANDS, LOOKS };
+  global.DZ = { img, preload, layerSources, renderComposite, renderLayer, drawCover, blurredCopy, parseCube, needsColor, curveFn, curveIdentity, MIX_BANDS, LOOKS, lookMatrix };
 })(window);

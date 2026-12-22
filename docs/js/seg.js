@@ -176,5 +176,29 @@
   const status = (imgEl) => { const e = imgEl && entries.get(imgEl); return e ? e.state : 'none'; };
   function retry(imgEl) { if (status(imgEl) === 'failed') entries.delete(imgEl); }
 
-  global.DZSeg = { get, status, retry, ensure };
+  // One video frame → a mask canvas (alpha = subject). Quicker and rougher
+  // than get(): no edge refinement, so it can keep up while playing.
+  async function frame(src) {
+    const ss = await ensure();
+    const run = queue.then(() => new Promise((res, rej) => {
+      ss.onResults((r) => {
+        const m = document.createElement('canvas');
+        m.width = src.width; m.height = src.height;
+        const x = m.getContext('2d', { willReadFrequently: true });
+        x.drawImage(r.segmentationMask, 0, 0, m.width, m.height);
+        const id = x.getImageData(0, 0, m.width, m.height), d = id.data;
+        for (let i = 0; i < d.length; i += 4) {
+          d[i + 3] = Math.max(d[i], d[i + 3] < 255 ? d[i + 3] : 0);
+          d[i] = d[i + 1] = d[i + 2] = 255;
+        }
+        x.putImageData(id, 0, 0);
+        res(m);
+      });
+      ss.send({ image: src }).catch(rej);
+    }));
+    queue = run.catch(() => {});
+    return run;
+  }
+
+  global.DZSeg = { get, status, retry, ensure, frame };
 })(window);

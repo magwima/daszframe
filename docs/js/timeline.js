@@ -30,17 +30,22 @@
   const isLocked = (p, c) => !!(trackOf(p, c.trackId) || {}).locked;
   const sourceTime = (p, c, frame) => c.in + (frame - c.start) / p.fps * c.speed;
   const setClips = (p, clips) => ({ ...p, clips });
+  // Text clips have no file behind them.
+  const TEXT = { kind: 'text', name: 'Text' };
+  const mediaOf = (p, c) => c.text ? TEXT : p.media[c.mediaId];
+  const isStill = (p, c) => { const m = mediaOf(p, c); return !m || m.kind === 'image' || m.kind === 'text'; };
   const patch = (p, id, upd) => setClips(p, p.clips.map(c => c.id === id ? { ...c, ...upd } : c));
 
   // Longest a clip may run from its current in-point.
   function maxDur(p, c) {
+    if (isStill(p, c)) return Infinity;
     const m = p.media[c.mediaId];
-    if (!m || m.kind === 'image') return Infinity;
     return Math.max(1, Math.floor((m.duration - c.in) / c.speed * p.fps + 1e-6));
   }
 
   function trackName(p, id) {
     const t = trackOf(p, id), same = p.tracks.filter(x => x.kind === t.kind), i = same.indexOf(t);
+    if (t.role === 'captions') return 'Captions';
     if (t.kind === 'audio') return 'Audio ' + (i + 1);
     return i === same.length - 1 ? 'Main' : 'Overlay ' + (same.length - 1 - i);
   }
@@ -61,8 +66,8 @@
     return tracks.length === p.tracks.length ? p : { ...p, tracks };
   }
 
-  function addTrack(p, kind) {
-    const t = { id: uid(), kind };
+  function addTrack(p, kind, role) {
+    const t = role ? { id: uid(), kind, role } : { id: uid(), kind };
     return [{ ...p, tracks: kind === 'video' ? [t, ...p.tracks] : [...p.tracks, t] }, t.id];
   }
 
@@ -130,6 +135,129 @@
     return { id: uid(), trackId, mediaId: media.id, start, dur, in: 0, speed: 1, volume: 1, muted: false, fit: 'fit' };
   }
 
+  // ── Placement and movement over time ───────────────────────────────────────
+  // x and y are the centre's offset as a share of the frame, so a project can
+  // change shape or export size freely. `keys` hold the same values at frames
+  // counted from the clip's start.
+  const PLACE = { x: 0, y: 0, scale: 1, rot: 0, opacity: 1 };
+  const placeOf = (c) => { const o = {}; for (const k in PLACE) o[k] = c[k] === undefined ? PLACE[k] : c[k]; return o; };
+  function placeAt(c, frame) {
+    const keys = c.keys, f = frame - c.start;
+    if (!keys || !keys.length) return placeOf(c);
+    if (f <= keys[0].f) return placeOf(keys[0]);
+    for (let i = 1; i < keys.length; i++) {
+      if (f > keys[i].f) continue;
+      const a = placeOf(keys[i - 1]), b = placeOf(keys[i]), u = (f - keys[i - 1].f) / (keys[i].f - keys[i - 1].f), e = u * u * (3 - 2 * u);
+      for (const k in a) a[k] += (b[k] - a[k]) * e;
+      return a;
+    }
+    return placeOf(keys[keys.length - 1]);
+  }
+  // Change placement. With keyframes on, the change is stored at this frame.
+  function setPlace(p, id, frame, upd) {
+    const c = p.clips.find(o => o.id === id);
+    if (!c || isLocked(p, c)) return p;
+    if (!c.keys || !c.keys.length) return patch(p, id, upd);
+    const f = Math.max(0, Math.min(c.dur - 1, Math.floor(frame) - c.start));
+    const key = { ...placeAt(c, c.start + f), ...upd, f };
+    return patch(p, id, { keys: [...c.keys.filter(k => k.f !== f), key].sort((a, b) => a.f - b.f) });
+  }
+  function toggleKey(p, id, frame) {
+    const c = p.clips.find(o => o.id === id), f = Math.max(0, Math.min(c.dur - 1, Math.floor(frame) - c.start)), keys = c.keys || [];
+    if (keys.some(k => k.f === f)) {
+      const left = keys.filter(k => k.f !== f);
+      return patch(p, id, left.length ? { keys: left } : { ...placeOf(keys[0]), keys: null });
+    }
+    return patch(p, id, { keys: [...keys, { ...placeAt(c, c.start + f), f }].sort((a, b) => a.f - b.f) });
+  }
+  const shiftKeys = (c, d) => c.keys ? { keys: c.keys.map(k => ({ ...k, f: k.f - d })) } : {};
+
+  // ── Transitions ────────────────────────────────────────────────────────────
+  // `trans` sits on the incoming clip. While it plays, the clip before stays
+  // on screen past its end, so nothing on the timeline has to move.
+  function before(p, c) { return p.clips.find(o => o.trackId === c.trackId && end(o) === c.start); }
+  const transFrames = (c) => c.trans ? Math.min(c.trans.dur, c.dur) : 0;
+  const links = new WeakMap();
+  function outgoing(p) { // clip id → {next, dur} for clips shown past their end
+    if (!links.has(p)) {
+      const m = new Map();
+      p.clips.forEach(c => { const o = c.trans && before(p, c); if (o) m.set(o.id, { next: c, dur: transFrames(c) }); });
+      links.set(p, m);
+    }
+    return links.get(p);
+  }
+  const shownUntil = (p, c) => { const l = outgoing(p).get(c.id); return end(c) + (l ? l.dur : 0); };
+
+  // Loudness of a clip at a frame, with its fades.
+  function gainAt(p, c, frame) {
+    const f = frame - c.start, a = (c.fadeIn || 0) * p.fps, b = (c.fadeOut || 0) * p.fps;
+    let g = c.volume;
+    if (a > 0) g *= Math.max(0, Math.min(1, f / a));
+    if (b > 0) g *= Math.max(0, Math.min(1, (c.dur - f) / b));
+    return g;
+  }
+
+  // ── Text and captions ──────────────────────────────────────────────────────
+  const textClip = (trackId, start, dur, text, extra) => ({ id: uid(), trackId, mediaId: null, start, dur, in: 0, speed: 1, volume: 1, muted: true, fit: 'fit', text, ...extra });
+  function freeTrack(p, kind, start, dur) {
+    const main = mainTrack(p).id;
+    return p.tracks.filter(t => t.kind === kind && !t.locked && !t.role && t.id !== main).reverse()
+      .find(t => clipsOn(p, t.id).every(o => o.start >= start + dur || end(o) <= start));
+  }
+  function addText(p, frame, text, extra) {
+    const dur = 3 * p.fps, t = freeTrack(p, 'video', frame, dur);
+    let tid = t && t.id;
+    if (!tid) [p, tid] = addTrack(p, 'video');
+    const c = textClip(tid, frame, dur, text, extra);
+    return [setClips(p, [...p.clips, c]), c.id];
+  }
+  // Replace all captions with new lines: [{from, to, text}] in seconds.
+  function setCaptions(p, lines, style, extra) {
+    const old = p.tracks.find(t => t.role === 'captions');
+    if (old) p = { ...p, tracks: p.tracks.filter(t => t !== old), clips: p.clips.filter(c => c.trackId !== old.id) };
+    let tid, at = 0;
+    [p, tid] = addTrack(p, 'video', 'captions');
+    const made = [];
+    [...lines].sort((a, b) => a.from - b.from).forEach(l => {
+      const s = Math.max(at, Math.round(l.from * p.fps)), e = Math.round(l.to * p.fps);
+      if (!l.text.trim() || e <= s) return;
+      made.push(textClip(tid, s, e - s, { ...style, value: l.text.trim() }, extra)); at = e;
+    });
+    return made.length ? setClips(p, [...p.clips, ...made]) : tidy(p);
+  }
+  function captionLines(p) {
+    const t = p.tracks.find(x => x.role === 'captions');
+    return t ? clipsOn(p, t.id).map(c => ({ from: c.start / p.fps, to: end(c) / p.fps, text: c.text.value })) : [];
+  }
+
+  // Shorten or lengthen main-track clips so every cut lands on a beat.
+  // beats: frames, ascending. Clips never run past their footage.
+  function cutToBeats(p, beats) {
+    const main = mainTrack(p);
+    if (main.locked || !beats.length) return p;
+    const least = Math.round(p.fps * .3), upd = new Map();
+    let x = 0;
+    clipsOn(p, main.id).forEach(c => {
+      const start = p.magnet ? x : c.start, longest = maxDur(p, c), fits = beats.filter(b => b - start >= least && b - start <= longest);
+      const aim = start + c.dur, best = fits.reduce((a, b) => a === null || Math.abs(b - aim) < Math.abs(a - aim) ? b : a, null);
+      const dur = best === null ? c.dur : best - start;
+      upd.set(c.id, { ...c, start, dur }); x = start + dur;
+    });
+    if (!p.magnet) { const list = [...upd.values()]; if (list.some((c, i) => i && c.start < end(list[i - 1]))) return p; }
+    return tidy(setClips(p, p.clips.map(c => upd.get(c.id) || c)));
+  }
+
+  // Cut the clip at a frame and hold that moment as a still picture.
+  function freeze(p, id, frame, mediaId, seconds) {
+    const c = p.clips.find(o => o.id === id), dur = Math.round(seconds * p.fps);
+    let made;
+    [p, made] = split(p, frame, [id]);
+    if (!made.length) return p;
+    const { keys, trans, animIn, animOut, ...rest } = c;
+    const still = { ...rest, ...placeAt(c, frame), id: uid(), mediaId, start: frame, dur, in: 0, speed: 1, muted: true };
+    return tidy(setClips(p, [...p.clips.map(o => o.trackId === c.trackId && o.start >= frame ? { ...o, start: o.start + dur } : o), still]));
+  }
+
   // Add media at a frame. Without a track, pictures go on the main track and
   // sound goes on the first audio track that has room.
   function addMedia(p, mediaId, frame, trackId) {
@@ -154,7 +282,7 @@
     if (!c || isLocked(p, c)) return p;
     const free = isMagnetic(p, c.trackId);
     const others = clipsOn(p, c.trackId).filter(x => x.id !== id);
-    const isImage = (p.media[c.mediaId] || {}).kind === 'image';
+    const isImage = isStill(p, c);
     let upd;
     if (side === 'end') {
       const next = others.find(x => x.start >= end(c));
@@ -165,7 +293,7 @@
       const low = Math.max(isImage ? -Infinity : -Math.floor(c.in * p.fps / c.speed + 1e-6),
         free ? -Infinity : (prev ? end(prev) : 0) - c.start);
       const d = Math.max(low, Math.min(c.dur - 1, frame - c.start));
-      upd = { start: c.start + d, dur: c.dur - d, in: isImage ? 0 : Math.max(0, c.in + d / p.fps * c.speed) };
+      upd = { start: c.start + d, dur: c.dur - d, in: isImage ? 0 : Math.max(0, c.in + d / p.fps * c.speed), ...shiftKeys(c, d) };
     }
     const out = patch(p, id, upd);
     return settle ? tidy(out) : out;
@@ -177,10 +305,14 @@
     const made = [];
     const clips = p.clips.flatMap(c => {
       if (!hit(c)) return [c];
-      const right = { ...c, id: uid(), start: frame, dur: end(c) - frame, in: sourceTime(p, c, frame) };
-      if ((p.media[c.mediaId] || {}).kind === 'image') right.in = 0;
+      const right = { ...c, id: uid(), start: frame, dur: end(c) - frame, in: sourceTime(p, c, frame), ...shiftKeys(c, frame - c.start) };
+      if (isStill(p, c)) right.in = 0;
+      // What belongs to the clip's first or last moments stays at that end.
+      ['trans', 'animIn', 'fadeIn'].forEach(k => delete right[k]);
+      const left = { ...c, dur: frame - c.start };
+      ['animOut', 'fadeOut'].forEach(k => delete left[k]);
       made.push(right.id);
-      return [{ ...c, dur: frame - c.start }, right];
+      return [left, right];
     });
     return [made.length ? setClips(p, clips) : p, made];
   }
@@ -198,7 +330,7 @@
 
   // Paste copies so the earliest one starts at `frame`.
   function paste(p, copies, frame) {
-    copies = copies.filter(c => p.media[c.mediaId]);
+    copies = copies.filter(c => mediaOf(p, c));
     if (!copies.length) return [p, []];
     const first = Math.min(...copies.map(c => c.start));
     const made = copies.map(c => {
@@ -220,6 +352,7 @@
     if (!c || isLocked(p, c)) return p;
     const next = { ...c, speed, dur: Math.max(1, Math.round(c.dur * c.speed / speed)) };
     next.dur = Math.min(next.dur, maxDur(p, next));
+    if (c.keys) next.keys = c.keys.map(k => ({ ...k, f: Math.round(k.f * c.speed / speed) })).filter((k, i, a) => !i || k.f !== a[i - 1].f);
     let edge = end(next);
     const at = new Map();
     clipsOn(p, c.trackId).forEach(o => {
@@ -238,7 +371,8 @@
     let tid = t && t.id;
     if (!tid) [p, tid] = addTrack(p, 'audio');
     p = patch(p, id, { muted: true });
-    return setClips(p, [...p.clips, { ...c, id: uid(), trackId: tid }]);
+    const { keys, trans, animIn, animOut, ...sound } = c;
+    return setClips(p, [...p.clips, { ...sound, id: uid(), trackId: tid }]);
   }
 
   // Move one clip to the neighbouring track of its kind, adding a track at the outer edge.
@@ -250,10 +384,21 @@
     return outer && clipsOn(p, c.trackId).length > (c.trackId === mainTrack(p).id ? 0 : 1) ? move(p, [id], 0, 'new') : p;
   }
 
+  // Beats found in a clip's music, as timeline frames.
+  function clipBeats(p, c) {
+    const m = c.mediaId && p.media[c.mediaId];
+    if (!m || !m.beats || c.muted) return [];
+    return m.beats.map(t => Math.round(c.start + (t - c.in) / c.speed * p.fps)).filter(f => f >= c.start && f < end(c));
+  }
+
   // Best snap for any of `edges` (frames). Returns {shift, at} or null.
   function snap(p, edges, skipIds, extra, tolerance) {
     const points = [0, ...extra];
-    p.clips.forEach(c => { if (!skipIds.includes(c.id)) points.push(c.start, end(c)); });
+    p.clips.forEach(c => {
+      if (skipIds.includes(c.id)) return;
+      points.push(c.start, end(c));
+      clipBeats(p, c).forEach(b => points.push(b));
+    });
     let best = null;
     edges.forEach(e => points.forEach(at => {
       const shift = at - e;
@@ -278,5 +423,6 @@
 
   global.DZTimeline = { create, end, clipsOn, duration, trackOf, mainTrack, isMagnetic, isLocked, sourceTime, patch, maxDur,
     trackName, tidy, move, addMedia, trim, split, remove, copy, paste, setSpeed, detachAudio, shiftTrack, snap, setTrack,
-    removeMedia, timecode, uid };
+    removeMedia, timecode, uid, mediaOf, isStill, placeAt, setPlace, toggleKey, PLACE, before, transFrames, outgoing, shownUntil,
+    gainAt, addText, setCaptions, captionLines, cutToBeats, freeze, clipBeats };
 })(typeof window !== 'undefined' ? window : globalThis);

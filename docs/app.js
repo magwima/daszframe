@@ -1363,6 +1363,22 @@ function App(){
     }finally{setIsProc(false);}
   },[bgColor,CW,CH,projectName]);
 
+  // Send the finished picture to the video timeline.
+  const useInVideo=useCallback(async()=>{
+    setIsProc(true);setProcMsg('Preparing picture…');await tick();
+    try{
+      const sc=Math.min(4,1920/Math.max(CW,CH)),c=document.createElement('canvas');
+      c.width=Math.round(CW*sc);c.height=Math.round(CH*sc);
+      await window.DZ.preload(window.DZ.layerSources(layersRef.current));
+      await waitForMasks(layersRef.current);
+      window.DZ.renderComposite(c.getContext('2d'),layersRef.current,{scale:sc,CW,CH,bgColor,hq:true});
+      const blob=await new Promise(res=>c.toBlob(res,'image/png'));
+      window.DZVideo.receive(new File([blob],`${projectName}.png`,{type:'image/png'}));
+      setAppTab('video');
+    }catch(err){alert('That picture could not be sent to the video: '+(err&&err.message?err.message:'unknown error'));}
+    finally{setIsProc(false);}
+  },[bgColor,CW,CH,projectName]);
+
   // ── Save / load grade as JSON ─────────────────────────────────────────────
   const saveGrade=useCallback(()=>{
     if(!activeLayer) return;
@@ -2252,6 +2268,7 @@ function App(){
         h('div',{style:{width:1,height:14,background:'var(--b1)',margin:'0 2px'}}),
         h('button',{className:`btn xs ghost${snapGrid?' act':''}`,onClick:()=>setSnapGrid(v=>!v),title:'Snap to grid'},'⊞'),
         layers.length>0&&h(Fragment,null,
+          h('button',{className:'btn xs ghost',title:'Add this picture to the video timeline',onClick:useInVideo},'Use in video'),
           h('button',{className:'btn xs ghost',onClick:genVariations},'Vars'),
           h('button',{className:'btn xs pri',onClick:()=>{setExportFilename(projectName);setShowExport(true);}},
             '↓ Export')
@@ -2265,7 +2282,7 @@ function App(){
       h('button',{className:'btn xs ghost',onClick:dismissRestore},'Start fresh')
     ),
 
-    appTab==='video'&&h(window.DZVideo.Editor),
+    appTab==='video'&&h(window.DZVideo.Editor,{onPhoto:(file)=>{setAppTab('studio');addPhotoLayer(file);}}),
     appTab==='spotlight'&&h(SpotlightEditor),
     appTab==='studio'&&h('div',{className:'body'},
       viewMode!=='canvas'&&LeftPanel(),
