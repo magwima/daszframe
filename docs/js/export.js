@@ -60,6 +60,8 @@
   class Voice {
     constructor(sink, clip, seconds) {
       this.from = clip.in; this.speed = clip.speed; this.clip = clip;
+      const whole = Math.max(1, seconds * RATE);
+      this.map = clip.ramp ? n => T.rampShare(clip, n / whole) * whole * clip.speed : n => n * clip.speed; // output → source samples
       this.buffers = sink.buffers(Math.max(0, clip.in - .05), clip.in + seconds * clip.speed + .25);
       this.raw = [new Float32Array(1 << 17), new Float32Array(1 << 17)];
       this.base = 0; this.len = 0; this.sr = 0; this.done = false;
@@ -106,7 +108,7 @@
       return out;
     }
     async take(n) {
-      if (this.speed === 1) { const o = await this.read(this.at, n); this.at += n; return o; }
+      if (this.speed === 1 && !this.clip.ramp) { const o = await this.read(this.at, n); this.at += n; return o; }
       const out = [new Float32Array(n), new Float32Array(n)];
       for (let got = 0; got < n;) {
         if (!this.ready.length) this.ready = [await this.stretch()];
@@ -120,7 +122,7 @@
     // Change speed but keep the pitch, like the preview does: overlap short
     // pieces, each lined up with where the last one would have continued.
     async stretch() {
-      const H = 1024, SEEK = 512, want = Math.round(this.hop * H * this.speed);
+      const H = 1024, SEEK = 512, want = Math.round(this.map(this.hop * H));
       let pos = want;
       if (this.hop) {
         const lo = Math.max(0, want - SEEK), seg = await this.read(lo, SEEK * 2 + H, Math.min(lo, this.last + H));
@@ -135,7 +137,7 @@
         for (let o = Math.max(0, mid - 3); o <= Math.min(SEEK * 2, mid + 3); o++) { const s = score(o, 2); if (s > top) { top = s; best = o; } }
         pos = lo + best;
       }
-      const next = Math.round((this.hop + 1) * H * this.speed) - SEEK;
+      const next = Math.round(this.map((this.hop + 1) * H)) - SEEK;
       const cur = await this.read(pos, H * 2, Math.max(0, Math.min(pos + H, next)));
       const out = [0, 1].map(ch => {
         const o = cur[ch].slice(0, H);
@@ -192,6 +194,27 @@
     return out;
   }
 
+  // All the sound in a file as 48 kHz samples: one channel, or two if they differ.
+  async function readSound(m, { onProgress, signal }) {
+    const B = await load(), input = new B.Input({ source: new B.BlobSource(M.files.get(m.id)), formats: B.ALL_FORMATS });
+    try {
+      const track = await input.getPrimaryAudioTrack();
+      if (!track) throw new Error('This file has no sound.');
+      if (!await track.canDecode()) throw new Error('The sound in this file can\'t be read. Convert it to MP4 and import it again.');
+      const n = Math.round(m.duration * RATE), out = [new Float32Array(n), new Float32Array(n)], v = new Voice(new B.AudioBufferSink(track), { in: 0, speed: 1 }, m.duration);
+      let same = true;
+      for (let at = 0; at < n; at += RATE) {
+        if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+        const [l, r] = await v.take(Math.min(RATE, n - at));
+        out[0].set(l, at); out[1].set(r, at);
+        if (same) for (let i = 0; i < l.length; i += 7) if (Math.abs(l[i] - r[i]) > 1e-4) { same = false; break; }
+        onProgress(at / n); await breathe();
+      }
+      v.close();
+      return same ? [out[0]] : out;
+    } finally { input.dispose(); }
+  }
+
   // Lets the page repaint. Unlike a timer, it is not slowed in a hidden tab.
   const breathe = () => new Promise(res => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); res(); }; c.port2.postMessage(0); });
 
@@ -226,6 +249,8 @@
         stop();
       }
       const bare = p.clips.find(c => visible(c) && c.hideFaces && !global.DZTools.facesCover(p, c));
+      const slip = p.clips.find(c => visible(c) && c.hideTrack && !global.DZMotion.trackCovers(p, c, (p.media[c.mediaId].tracks || []).find(o => o.id === c.hideTrack)));
+      if (slip) throw new Error(`The blurred object is only tracked for part of "${p.media[slip.mediaId].name}". Select the clip and track it again, so it never shows.`);
       if (bare) throw new Error(`Faces are only tracked for part of "${p.media[bare.mediaId].name}". Select the clip and press Find faces again, so none show.`);
       const video = await B.getFirstEncodableVideoCodec(['avc', 'vp9', 'av1'], { width: W, height: H, bitrate });
       if (!video) throw new Error('This computer can’t encode video at that size. Try a smaller one.');
@@ -324,5 +349,5 @@
     }
   }
 
-  global.DZExport = { render, mixDown, sizes, estimate, load, Voice };
+  global.DZExport = { render, mixDown, readSound, videoBits, sizes, estimate, load, Voice };
 })(window);

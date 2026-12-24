@@ -272,6 +272,59 @@
     return wordLines(cleanWords(words), length);
   }
 
+  // ── Clean sound ────────────────────────────────────────────────────────────
+  // Makes a copy of a file with treated sound (js/sound.js, off the main thread).
+  // A video keeps its picture exactly as it was: only the sound is replaced.
+  async function cleanSound(m, recipe, show, signal) {
+    if (m.duration > 1200) throw new Error('That file is longer than 20 minutes. Cut it into shorter files first.');
+    const f = M.files.get(m.id);
+    if (!f) throw new Error('The original file is missing.');
+    if (m.kind === 'video' && f.size > 1.2e9) throw new Error('That video is over 1.2 GB. Use Separate audio, export the sound, or start from a smaller file.');
+    const channels = await global.DZExport.readSound(m, { onProgress: u => show(u * .3), signal });
+    const wav = await new Promise((res, rej) => {
+      const w = new Worker('js/sound-worker.js'), done = (fn, v) => { w.terminate(); signal.removeEventListener('abort', stop); fn(v); };
+      const stop = () => done(rej, new DOMException('Cancelled', 'AbortError'));
+      signal.addEventListener('abort', stop);
+      w.onmessage = ({ data }) => data.file ? done(res, data.file) : data.error ? done(rej, new Error(data.error)) : show(.3 + data.progress * .6);
+      w.onerror = () => done(rej, new Error('The sound tool could not start.'));
+      w.postMessage({ channels, recipe }, channels.map(c => c.buffer));
+    });
+    const base = m.name.replace(/\.[^.]+$/, '');
+    if (m.kind === 'audio') return new File([wav], `${base} clean.wav`, { type: 'audio/wav' });
+    const B = await global.DZExport.load(), input = new B.Input({ source: new B.BlobSource(f), formats: B.ALL_FORMATS });
+    let output = null;
+    try {
+      const track = await input.getPrimaryVideoTrack(), codec = track.codec, mp4 = new B.Mp4OutputFormat({ fastStart: 'in-memory' }).getSupportedVideoCodecs().includes(codec), target = new B.BufferTarget();
+      if (!codec) throw new Error('This video can\'t be copied. Convert it to MP4 (H.264) and import it again.');
+      const n = new Int16Array(wav, 44), c = new DataView(wav).getUint16(22, true), ac = await B.getFirstEncodableAudioCodec(mp4 ? ['aac', 'opus'] : ['opus'], { numberOfChannels: c, sampleRate: 48000, bitrate: 192000 });
+      if (!ac) throw new Error('This browser can\'t save sound in a video. Use a recent Chrome or Edge.');
+      output = new B.Output({ format: mp4 ? new B.Mp4OutputFormat({ fastStart: 'in-memory' }) : new B.WebMOutputFormat(), target });
+      const vs = new B.EncodedVideoPacketSource(codec), as = new B.AudioBufferSource({ codec: ac, bitrate: 192000 }), config = await track.getDecoderConfig();
+      output.addVideoTrack(vs, { rotation: track.rotation }); output.addAudioTrack(as);
+      await output.start();
+      const total = n.length / c;
+      let at = 0;
+      const soundTo = async (end) => {
+        while (at < end) {
+          const len = Math.min(48000, total - at), buf = new AudioBuffer({ length: len, numberOfChannels: c, sampleRate: 48000 });
+          for (let ch = 0; ch < c; ch++) { const d = buf.getChannelData(ch); for (let i = 0; i < len; i++) d[i] = n[(at + i) * c + ch] / 32768; }
+          await as.add(buf); at += len;
+        }
+      };
+      let first = true, k = 0;
+      for await (const q of new B.EncodedPacketSink(track).packets()) {
+        await soundTo(Math.min(total, Math.round((q.timestamp + 1) * 48000)));
+        await vs.add(q.timestamp < 0 ? q.clone({ timestamp: 0 }) : q, first ? { decoderConfig: config } : undefined);
+        first = false;
+        if (++k % 60 === 0) { if (signal.aborted) throw new DOMException('Cancelled', 'AbortError'); show(.9 + .1 * Math.min(1, q.timestamp / m.duration)); }
+      }
+      await soundTo(total);
+      await output.finalize();
+      return new File([target.buffer], `${base} clean.${mp4 ? 'mp4' : 'webm'}`, { type: mp4 ? 'video/mp4' : 'video/webm' });
+    } catch (err) { if (output && !['finalized', 'canceled'].includes(output.state)) await output.cancel().catch(() => {}); throw err; }
+    finally { input.dispose(); }
+  }
+
   // ── Voice recording ────────────────────────────────────────────────────────
   async function recorder() {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -289,5 +342,5 @@
   }
 
   global.DZTools = { trackFaces, finish, facesCover, findBeats, beatsFrom, parseSrt, toSrt, scriptLines, recorder,
-    SPEECH_MODELS, LANGUAGES, speechParts, cleanWords, wordLines, canHear, listen };
+    SPEECH_MODELS, LANGUAGES, speechParts, cleanWords, wordLines, canHear, listen, cleanSound };
 })(window);

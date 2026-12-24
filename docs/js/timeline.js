@@ -15,7 +15,7 @@
   const IMAGE_SECONDS = 3;
 
   const create = () => ({
-    format: 1, name: 'Untitled video', w: 1920, h: 1080, sized: false, fps: 30, magnet: true,
+    format: 1, id: uid() + uid(), name: 'Untitled video', w: 1920, h: 1080, sized: false, fps: 30, magnet: true,
     media: {}, clips: [],
     tracks: [{ id: 'v1', kind: 'video' }, { id: 'a1', kind: 'audio' }],
   });
@@ -28,7 +28,37 @@
   const mainTrack = (p) => p.tracks.filter(t => t.kind === 'video').pop();
   const isMagnetic = (p, tid) => p.magnet && mainTrack(p).id === tid;
   const isLocked = (p, c) => !!(trackOf(p, c.trackId) || {}).locked;
-  const sourceTime = (p, c, frame) => c.in + (frame - c.start) / p.fps * c.speed;
+  // ── Speed ramps ────────────────────────────────────────────────────────────
+  // A ramp speeds up and slows down inside a clip while using the same footage
+  // over the same length, so trimming and everything else works as usual.
+  const RAMPS = { build: [.45, .55, .8, 1.3, 2], settle: [2, 1.3, .8, .55, .45], hero: [2.2, 2, .6, .32, .32, .6, 2, 2.2], burst: [.5, .55, 1.6, 2.4, 1.6, .55, .5], pulse: [1.8, .4, 1.8, .4, 1.8, .4, 1.8] };
+  const rampTables = {};
+  function rampTable(id) { // running share of the footage used, at 256 even steps
+    if (!rampTables[id]) {
+      const r = RAMPS[id], at = (u) => { const x = u * (r.length - 1), k = Math.min(r.length - 2, Math.floor(x)), v = x - k, e = v * v * (3 - 2 * v); return r[k] + (r[k + 1] - r[k]) * e; };
+      const t = new Float64Array(257);
+      for (let i = 1; i <= 256; i++) t[i] = t[i - 1] + at((i - .5) / 256);
+      const all = t[256];
+      rampTables[id] = t.map(v => v / all);
+    }
+    return rampTables[id];
+  }
+  // Share of the clip's footage used after a share `u` of its length.
+  function rampShare(c, u) {
+    if (!c.ramp || !RAMPS[c.ramp] || u <= 0 || u >= 1) return u;
+    const t = rampTable(c.ramp), x = u * 256, k = Math.floor(x);
+    return t[k] + (t[k + 1] - t[k]) * (x - k);
+  }
+  const speedAt = (c, frame) => { const u = (frame - c.start) / c.dur; return c.ramp && u >= 0 && u < 1 ? c.speed * (rampShare(c, Math.min(1, u + .004)) - rampShare(c, Math.max(0, u - .004))) / (Math.min(1, u + .004) - Math.max(0, u - .004)) : c.speed; };
+  const sourceTime = (p, c, frame) => c.in + rampShare(c, (frame - c.start) / c.dur) * c.dur / p.fps * c.speed;
+  // The other way round: the frame at which a moment of the file is shown.
+  function frameOf(p, c, t) {
+    const v = (t - c.in) / (c.dur / p.fps * c.speed);
+    if (!c.ramp || v <= 0 || v >= 1) return c.start + v * c.dur;
+    let a = 0, b = 1;
+    for (let i = 0; i < 24; i++) { const m = (a + b) / 2; if (rampShare(c, m) < v) a = m; else b = m; }
+    return c.start + a * c.dur;
+  }
   const setClips = (p, clips) => ({ ...p, clips });
   // Text clips have no file behind them.
   const TEXT = { kind: 'text', name: 'Text' };
@@ -273,6 +303,23 @@
     return tidy(setClips(p, [...p.clips.map(o => o.trackId === c.trackId && o.start >= frame ? { ...o, start: o.start + dur } : o), still]));
   }
 
+  // A sticker: a small picture over the video for three seconds.
+  function addSticker(p, mediaId, frame, extra) {
+    const dur = IMAGE_SECONDS * p.fps, t = freeTrack(p, 'video', frame, dur);
+    let tid = t && t.id;
+    if (!tid) [p, tid] = addTrack(p, 'video');
+    const c = { ...clipFor(p, p.media[mediaId], tid, frame), scale: .3, ...extra };
+    return [setClips(p, [...p.clips, c]), c.id];
+  }
+
+  // Use another file for every clip made from one, for example a cleaned copy.
+  function swapMedia(p, from, to) {
+    return setClips(p, p.clips.map(c => {
+      const n = c.mediaId === from && !isLocked(p, c) ? { ...c, mediaId: to } : c;
+      return n.pin && n.pin.media === from ? { ...n, pin: { ...n.pin, media: to } } : n;
+    }));
+  }
+
   // Add media at a frame. Without a track, pictures go on the main track and
   // sound goes on the first audio track that has room.
   function addMedia(p, mediaId, frame, trackId) {
@@ -322,9 +369,14 @@
       if (!hit(c)) return [c];
       const right = { ...c, id: uid(), start: frame, dur: end(c) - frame, in: sourceTime(p, c, frame), ...shiftKeys(c, frame - c.start) };
       if (isStill(p, c)) right.in = 0;
+      const left = { ...c, dur: frame - c.start };
+      if (c.ramp) { // each half keeps the average speed it had
+        const s = rampShare(c, (frame - c.start) / c.dur);
+        left.speed = c.speed * s * c.dur / left.dur; right.speed = c.speed * (1 - s) * c.dur / right.dur;
+        delete left.ramp; delete right.ramp;
+      }
       // What belongs to the clip's first or last moments stays at that end.
       ['trans', 'animIn', 'fadeIn'].forEach(k => delete right[k]);
-      const left = { ...c, dur: frame - c.start };
       ['animOut', 'fadeOut'].forEach(k => delete left[k]);
       // A caption cut in two shares its words out between the halves.
       if (c.text && (trackOf(p, c.trackId) || {}).role === 'captions') {
@@ -411,7 +463,7 @@
   function clipBeats(p, c) {
     const m = c.mediaId && p.media[c.mediaId];
     if (!m || !m.beats || c.muted) return [];
-    return m.beats.map(t => Math.round(c.start + (t - c.in) / c.speed * p.fps)).filter(f => f >= c.start && f < end(c));
+    return m.beats.map(t => Math.round(frameOf(p, c, t))).filter(f => f >= c.start && f < end(c));
   }
 
   // Best snap for any of `edges` (frames). Returns {shift, at} or null.
@@ -444,8 +496,8 @@
     return (hrs ? hrs + ':' : '') + pad(Math.floor(s / 60) % 60) + ':' + pad(s % 60) + ':' + pad(f % p.fps);
   }
 
-  global.DZTimeline = { create, end, clipsOn, duration, trackOf, mainTrack, isMagnetic, isLocked, sourceTime, patch, maxDur,
+  global.DZTimeline = { create, end, clipsOn, duration, trackOf, mainTrack, isMagnetic, isLocked, sourceTime, speedAt, frameOf, rampShare, RAMPS, patch, maxDur,
     trackName, tidy, move, addMedia, trim, split, remove, copy, paste, setSpeed, detachAudio, shiftTrack, snap, setTrack,
     removeMedia, timecode, uid, mediaOf, isStill, placeAt, setPlace, toggleKey, PLACE, before, transFrames, outgoing, shownUntil,
-    gainAt, addText, setCaptions, captionLines, wordFrames, cutToBeats, freeze, clipBeats };
+    gainAt, addText, setCaptions, captionLines, wordFrames, cutToBeats, freeze, clipBeats, addSticker, swapMedia };
 })(typeof window !== 'undefined' ? window : globalThis);

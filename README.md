@@ -24,21 +24,31 @@ The opening screen. Photo is at `#photo` and Spotlight at `#spotlight`.
   through: names and noisy sound can come out wrong.
 - **Caption styles** — highlight, box, enlarge or reveal each word as it is spoken. You can also type or paste
   the words and tap along to time them, or open and save `.srt` files.
-- **Overlays** — move, resize, turn, mirror and fade any clip, with keyframes and one-click slow zooms.
-- **Looks and effects** — the film looks from Photo, ten adjustments, blur, grain, colour split, pixelate,
-  scan lines, shake and mirror.
-- **Transitions and animations** — eight transitions between clips, plus in and out animations.
-- **People** — remove or blur the background, green screen, blur faces, or keep a face in the middle.
+- **Overlays** — move, resize, turn, mirror and fade any clip, with keyframes and one-click camera moves.
+  Text, stickers and overlays can stick to a face or any object you point at.
+- **Looks and effects** — the film looks from Photo, ten adjustments and fifteen effects, from grain and glow to
+  old film, comic dots and kaleidoscope.
+- **Colour tools** — curve, colour wheels, a mixer for single colours, and `.cube` colour files (LUTs).
+- **Stickers and styles** — drawn stickers in any colour, emoji, and six one-click styles that restyle a whole
+  video: colour, cuts, movement, title and captions.
+- **Transitions and animations** — thirteen transitions between clips, plus in and out animations.
+- **People** — remove or blur the background, green screen, blur or brighten faces, or keep a face in the middle.
   Face tracking can miss faces that are turned away, so check before sharing.
+- **Objects** — draw a box around something and it is followed through the clip: blur it, keep it in the middle,
+  or stick text to it. Tracking can slip when something passes in front, so watch it through.
+- **Steady** — smooths shaky video and evens out flickering light.
+- **Clean sound** — removes background noise, evens out loudness and changes voices (deeper, robot, telephone and
+  more). It makes a copy, so the original is untouched. Files up to 20 minutes.
 - **Sound** — volume up to 200%, fades, separate audio, voice recording, and beat finding with cuts to the beat.
-- **Speed** — 0.25× to 4× without changing pitch, and freeze frames.
+- **Speed** — 0.25× to 4× without changing pitch, speed changes inside a clip, reverse (up to 5 minutes)
+  and freeze frames.
 - **Photo link** — send any frame to Photo, and any finished picture back with **Use in video**.
 - **Preview** — real-time playback of every track, in 16:9, 9:16, 1:1, 4:5 or the shape of your first clip.
-- **Autosave** — the project and its files are kept in this browser and reopen by themselves.
+- **Projects** — keep several videos in this browser. They save by themselves. Save one as a `.daszvideo` file,
+  with all its media inside, to carry on with it on another computer.
 - **Export** — MP4 at 720p, 1080p or the original size, 30 or 60 frames a second, with no watermark.
   Every frame is read from your original files, so a slow computer never drops frames. Needs a recent
   Chrome or Edge; there the file is saved straight to disk, so long videos don't fill up memory.
-- **Not there yet** — reverse playback, and moving a project to another computer.
 
 | Key | Action | Key | Action |
 |-----|--------|-----|--------|
@@ -95,6 +105,10 @@ Badges can be moved, resized and labelled, then exported as PNG.
 | `docs/js/timeline.js` | Video timeline rules (cut, trim, move, snap), with no interface code. |
 | `docs/js/compose.js` | Draws one moment of the video: text, looks, effects, animations, transitions. Shared by preview and export. |
 | `docs/js/tools.js` | Face tracking, beat finding, caption files, voice recording. |
+| `docs/js/motion.js` | Steadying, flicker, object tracking and reverse. |
+| `docs/js/sound.js`, `sound-worker.js` | Noise removal, loudness and voice changes, run in the background. |
+| `docs/js/kit.js` | Stickers and one-click styles. |
+| `docs/js/parts.js` | Panel building blocks, colour tools, stickers, styles and the projects window. |
 | `docs/js/caption-worker.js` | Runs the speech model in the background. |
 | `docs/js/panels.js` | Video side panels: text, captions, clip settings. |
 | `docs/js/media.js` | Video import, film strips, waveforms, storage and playback. |

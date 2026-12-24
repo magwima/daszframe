@@ -7,17 +7,7 @@
   const { createElement: h, useState, useRef, useEffect, Fragment } = React;
   const T = global.DZTimeline, M = global.DZMedia, C = global.DZCompose, Z = global.DZTools;
 
-  function Slider({ label, value, min, max, step, show, onChange, disabled, reset }) {
-    return h('label', { className: 'vt-field', onDoubleClick: reset === undefined || disabled ? undefined : () => onChange(reset), title: reset === undefined ? undefined : 'Double-click to reset' }, h('span', null, label),
-      h('input', { type: 'range', min, max, step, value, disabled, onChange: e => onChange(+e.target.value) }),
-      h('output', null, show));
-  }
-  const Pick = ({ label, value, options, onChange, disabled }) => h('label', { className: 'vt-pick' }, h('span', null, label),
-    h('select', { className: 'vt-select', value, disabled, onChange: e => onChange(e.target.value) }, options.map(([id, name]) => h('option', { key: id, value: id }, name))));
-  const Check = ({ label, on, onChange, disabled }) => h('label', { className: 'vt-check' }, h('input', { type: 'checkbox', checked: !!on, disabled, onChange: e => onChange(e.target.checked) }), label);
-  const Colour = ({ label, value, onChange, disabled }) => h('label', { className: 'vt-colour' }, h('input', { type: 'color', value, disabled, onChange: e => onChange(e.target.value) }), label);
-  const Group = ({ title, children }) => h('div', { className: 'vt-group' }, title && h('h3', null, title), children);
-  const pct = (v) => `${Math.round(v * 100)}%`;
+  const { Slider, Pick, Check, Colour, Group, pct, Busy, ColourTools, CleanSound } = global.DZParts;
 
   // ── Text styles to add ─────────────────────────────────────────────────────
   function TextPanel({ onAdd }) {
@@ -121,7 +111,8 @@
   // ── Clip settings ──────────────────────────────────────────────────────────
   const LOOKS = [['none', 'None'], ['cinematic', 'Cinematic'], ['vintage', 'Vintage'], ['bw', 'Black & white'], ['noir', 'Noir'], ['bleach', 'Bleach bypass'], ['teal', 'Teal & orange'], ['editorial', 'Editorial'], ['kodak', 'Warm film'], ['fuji', 'Cool film'], ['documentary', 'Documentary']];
   const ADJUST = [['exposure', 'Brightness', -1.5, 1.5], ['contrast', 'Contrast', -.6, .8], ['saturation', 'Colour', -1, 1], ['warmth', 'Warmth', -1, 1], ['tint', 'Tint', -1, 1], ['highlights', 'Highlights', -1, 1], ['shadows', 'Shadows', -1, 1], ['fade', 'Fade', 0, 1], ['sharpen', 'Sharpen', 0, 1], ['vignette', 'Vignette', 0, 1]];
-  const EFFECTS = [['blur', 'Blur'], ['grain', 'Film grain'], ['split', 'Colour split'], ['pixel', 'Pixelate'], ['scan', 'Scan lines'], ['shake', 'Shake']];
+  const EFFECTS = [['blur', 'Blur'], ['grain', 'Film grain'], ['split', 'Colour split'], ['pixel', 'Pixelate'], ['scan', 'Scan lines'], ['shake', 'Shake'], ['glow', 'Glow'], ['rush', 'Rush in'], ['wave', 'Ripple'], ['leak', 'Light leak'], ['old', 'Old film'], ['poster', 'Posterise'], ['dots', 'Comic dots']];
+  const RAMPS = [['', 'Steady speed'], ['build', 'Slow, then fast'], ['settle', 'Fast, then slow'], ['hero', 'Slow in the middle'], ['burst', 'Fast in the middle'], ['pulse', 'On and off']];
 
   function Settings(o) {
     const { p, clip: c, frame, commit, tab, setTab, busy } = o;
@@ -194,33 +185,74 @@
           c.key && h(Fragment, null, h(Colour, { label: 'Colour to remove', value: c.key.color, disabled: off, onChange: v => set({ key: { ...c.key, color: v } }, 'keyc') }),
             h(Slider, { label: 'Range', min: .05, max: 1, step: .01, value: c.key.range, show: pct(c.key.range), disabled: off, onChange: v => set({ key: { ...c.key, range: v } }, 'keyr') }),
             h(Slider, { label: 'Soft edge', min: 0, max: 1, step: .01, value: c.key.soft, show: pct(c.key.soft), disabled: off, onChange: v => set({ key: { ...c.key, soft: v } }, 'keys') }))),
-        !isText && h(Group, { title: 'Faces' }, facesPart()));
+        !isText && h(Group, { title: 'Faces' }, facesPart()),
+        !isText && !still && h(Group, { title: 'Objects' }, objectsPart()),
+        !caption && pinPart());
     }
     function facesPart() {
       const ready = m.faces && Z.facesCover(p, c), any = m.faces && m.faces.list.some(l => l.length);
-      if (busy) return h(Fragment, null, h('p', { className: 'vt-hint', role: 'status' }, busy.label), h('button', { className: 'btn sm', onClick: busy.cancel }, 'Cancel'));
+      if (busy) return h(Busy, busy);
       return h(Fragment, null,
         !ready && h('p', { className: 'vt-hint' }, m.faces ? 'This clip now shows a part that was not searched.' : 'Find faces first, then blur them or keep one in the middle.'),
         !ready && h('button', { className: 'btn sm full', disabled: off, onClick: () => o.trackFaces(c) }, m.faces ? 'Find faces again' : 'Find faces'),
         ready && !any && h('p', { className: 'vt-hint' }, 'No faces found in this clip.'),
         any && h(Check, { label: 'Blur faces', on: c.hideFaces, disabled: off, onChange: v => set({ hideFaces: v }) }),
         any && c.hideFaces && h('p', { className: 'vt-hint' }, 'Watch the clip through before you share it. A face turned away can be missed.'),
-        any && h(Check, { label: 'Keep the face in the middle', on: c.follow, disabled: off, onChange: v => set({ follow: v ? 1 : null }) }),
-        any && c.follow && h(Slider, { label: 'Closer', min: 1, max: 3, step: .05, value: c.follow, show: `${c.follow.toFixed(1)}×`, disabled: off, onChange: v => set({ follow: v }, 'follow') }));
+        any && h(Check, { label: 'Keep the face in the middle', on: c.follow && !c.followTrack, disabled: off, onChange: v => set({ follow: v ? 1 : null, followTrack: null }) }),
+        any && h(Slider, { label: 'Light', min: 0, max: 1, step: .02, value: c.faceUp || 0, show: Math.round((c.faceUp || 0) * 100), disabled: off, reset: 0, onChange: v => set({ faceUp: v || null }, 'faceUp') }),
+        any && c.follow && !c.followTrack && h(Slider, { label: 'Closer', min: 1, max: 3, step: .05, value: c.follow, show: `${c.follow.toFixed(1)}×`, disabled: off, onChange: v => set({ follow: v }, 'follow') }));
+    }
+
+    // Follow one thing the user points at: blur it, frame it or stick things to it.
+    function objectsPart() {
+      const list = m.tracks || [], fits = list.filter(t => global.DZMotion.trackCovers(p, c, t));
+      const cur = fits.find(t => t.id === (c.hideTrack || c.followTrack)) || fits.find(t => t.id === o.object) || fits[fits.length - 1];
+      if (busy) return h(Busy, busy);
+      return h(Fragment, null,
+        c.hideTrack && !fits.some(t => t.id === c.hideTrack) && h('p', { className: 'vt-hint' }, 'This clip now shows a part where the object was not tracked. Choose it again.'),
+        !cur && h('p', { className: 'vt-hint' }, 'Draw a box around something, such as a number plate or a ball, and it is followed through the clip.'),
+        h('button', { className: `btn sm full${o.aiming ? ' act' : ''}`, disabled: off, onClick: () => o.aim(c) }, o.aiming ? 'Cancel' : cur ? 'Track another object' : 'Choose an object'),
+        o.aiming && h('p', { className: 'vt-hint' }, 'Now drag a box around it on the picture.'),
+        cur && h(Fragment, null,
+          fits.length > 1 && h(Pick, { label: 'Object', value: cur.id, disabled: off, options: fits.map(t => [t.id, t.name]), onChange: v => { o.setObject(v); set({ hideTrack: c.hideTrack ? v : null, followTrack: c.followTrack ? v : null }); } }),
+          h(Check, { label: `Blur ${cur.name.toLowerCase()}`, on: c.hideTrack === cur.id, disabled: off, onChange: v => set({ hideTrack: v ? cur.id : null }) }),
+          c.hideTrack && h('p', { className: 'vt-hint' }, 'Watch the clip through before you share it. Tracking can slip off when something passes in front.'),
+          h(Check, { label: 'Keep it in the middle', on: c.follow && c.followTrack === cur.id, disabled: off, onChange: v => set(v ? { follow: c.follow || 1.3, followTrack: cur.id } : { follow: null, followTrack: null }) }),
+          c.follow && c.followTrack === cur.id && h(Slider, { label: 'Closer', min: 1, max: 4, step: .05, value: c.follow, show: `${c.follow.toFixed(1)}×`, disabled: off, onChange: v => set({ follow: v }, 'follow') }),
+          h('button', { className: 'btn sm full', onClick: () => o.addPinned(c, cur) }, 'Add text that sticks to it')));
+    }
+    // For text, stickers and overlays: hold on to a tracked object or face.
+    function pinPart() {
+      const main = T.mainTrack(p).id, targets = [];
+      if (c.trackId === main) return null;
+      p.clips.filter(x => x.id !== c.id && !x.text && x.start < T.end(c) && T.end(x) > c.start).forEach(x => {
+        const q = p.media[x.mediaId], add = (track, name) => { const id = q.id + '|' + track; if (!targets.some(t => t[0] === id)) targets.push([id, name]); };
+        if (q.path && q.path.list.length) add('face', 'The face');
+        (q.tracks || []).forEach(t => add(t.id, t.name));
+      });
+      const now = c.pin ? c.pin.media + '|' + c.pin.track : '';
+      if (now && !targets.some(t => t[0] === now)) targets.push([now, 'Not on screen here']);
+      return h(Group, { title: 'Stick to something moving' },
+        !targets.length ? h('p', { className: 'vt-hint' }, 'Select the video underneath and use Find faces or Choose an object there first.')
+          : h(Fragment, null, h(Pick, { label: 'Stick to', value: now, disabled: off, options: [['', 'Nothing'], ...targets], onChange: v => o.pinTo(c, v ? v.split('|') : null) }),
+            c.pin && h(Check, { label: 'Grow and shrink with it', on: c.pin.grow, disabled: off, onChange: v => set({ pin: { ...c.pin, grow: v } }) }),
+            c.pin && h('p', { className: 'vt-hint' }, 'Drag it on the picture to set where it sits next to the object.')));
     }
 
     function lookTab() {
       const fx = { ...C.FX_DEFAULTS, ...c.fx }, look = c.look || { id: 'none', amount: 100 };
-      const toAll = () => commit({ ...p, clips: p.clips.map(x => T.trackOf(p, x.trackId).kind === 'video' && !x.text && !T.isLocked(p, x) ? { ...x, look: c.look, fx: { ...c.fx } } : x) });
+      const toAll = () => commit({ ...p, clips: p.clips.map(x => T.trackOf(p, x.trackId).kind === 'video' && !x.text && !(p.media[x.mediaId] || {}).sticker && !T.isLocked(p, x) ? { ...x, look: c.look, fx: { ...c.fx }, grade: c.grade } : x) });
       return h(Fragment, null,
         h(Pick, { label: 'Look', value: look.id, disabled: off, options: LOOKS, onChange: v => set({ look: v === 'none' ? null : { ...look, id: v } }) }),
         c.look && h(Slider, { label: 'Strength', min: 0, max: 100, step: 1, value: look.amount, show: `${look.amount}%`, disabled: off, onChange: v => set({ look: { ...look, amount: v } }, 'look') }),
         h(Group, { title: 'Adjust' }, ADJUST.map(([k, name, lo, hi]) => h(Slider, { key: k, label: name, min: lo, max: hi, step: .01, value: fx[k], show: Math.round(fx[k] * 100), disabled: off, reset: 0, onChange: v => setFx(k, v) }))),
+        h(ColourTools, { grade: c.grade, disabled: off, say: o.say, onChange: (g, key) => set({ grade: g }, key && 'grade' + key) }),
         h(Group, { title: 'Effects' }, EFFECTS.map(([k, name]) => h(Slider, { key: k, label: name, min: 0, max: 1, step: .01, value: fx[k] || 0, show: Math.round((fx[k] || 0) * 100), disabled: off, reset: 0, onChange: v => setFx(k, v) })),
-          h(Check, { label: 'Mirror effect', on: fx.mirror, disabled: off, onChange: v => setFx('mirror', v ? 1 : 0) })),
+          h(Check, { label: 'Mirror effect', on: fx.mirror, disabled: off, onChange: v => setFx('mirror', v ? 1 : 0) }),
+          h(Check, { label: 'Kaleidoscope', on: fx.kaleido, disabled: off, onChange: v => setFx('kaleido', v ? 1 : 0) })),
         h('div', { className: 'vt-actions' },
           h('button', { className: 'btn sm', onClick: toAll }, 'Use this look on every clip'),
-          h('button', { className: 'btn sm', disabled: off, onClick: () => set({ look: null, fx: null }) }, 'Clear look and effects')));
+          h('button', { className: 'btn sm', disabled: off, onClick: () => set({ look: null, fx: null, grade: null }) }, 'Clear look and effects')));
     }
 
     const seconds = (f) => `${(f / p.fps).toFixed(1)}s`;
@@ -235,10 +267,17 @@
           } }),
           v.type !== 'none' && h(Slider, { label: 'Length', min: 2, max: top, step: 1, value: Math.min(v.dur, top), show: seconds(Math.min(v.dur, top)), disabled: off, onChange: d => set({ [key]: { ...v, dur: d } }, key) }));
       };
-      const zoom = (a, b) => set({ keys: [{ ...T.placeAt(c, c.start), scale: a, f: 0 }, { ...T.placeAt(c, c.start), scale: b, f: c.dur - 1 }] });
+      const base = T.placeAt(c, c.start), n = c.dur - 1;
+      const MOVES = { in: [{ scale: 1 }, { scale: 1.2 }], out: [{ scale: 1.2 }, { scale: 1 }], right: [{ scale: 1.2, x: .09 }, { scale: 1.2, x: -.09 }], left: [{ scale: 1.2, x: -.09 }, { scale: 1.2, x: .09 }], up: [{ scale: 1.2, y: .09 }, { scale: 1.2, y: -.09 }], drift: [{ scale: 1.08, x: -.03, y: .02 }, { scale: 1.22, x: .05, y: -.04 }] };
+      const cam = (id) => set({ auto: false, keys: MOVES[id].map((k, i) => ({ ...base, x: 0, y: 0, ...k, f: i * n })) });
+      const music = p.clips.some(x => T.clipBeats(p, x).length);
       return h(Fragment, null,
         everyCaption,
         !still && speed(),
+        !still && h(Group, { title: 'Speed changes' },
+          busy ? h(Busy, busy) : h(Fragment, null, h(Pick, { label: 'Inside the clip', value: c.ramp || '', disabled: off, options: RAMPS, onChange: v => set({ ramp: v || null }) }),
+            m.back ? h('button', { className: 'btn sm full', disabled: off, onClick: () => o.forwards(c) }, 'Play forwards again') : h('button', { className: 'btn sm full', disabled: off, onClick: () => o.backwards(c) }, 'Play backwards'))),
+        !still && h(Group, { title: 'Steady' }, steadyPart()),
         !caption && h(Group, { title: 'Transition from the clip before' },
           before ? h(Fragment, null,
             h(Pick, { label: 'Type', value: trans ? trans.type : 'none', disabled: off, options: [['none', 'None'], ...C.TRANSITIONS], onChange: v => set({ trans: v === 'none' ? null : { dur: Math.round(p.fps * .6), ...trans, type: v } }) }),
@@ -246,8 +285,20 @@
             trans && h('button', { className: 'btn sm full', onClick: () => commit({ ...p, clips: p.clips.map(x => x.trackId === c.trackId && T.before(p, x) ? { ...x, trans: { ...trans } } : x) }) }, 'Use on every cut in this track'))
             : h('p', { className: 'vt-hint' }, 'Place this clip right after another one to add a transition.')),
         h(Group, { title: 'Animation' }, anim('animIn', 'In'), anim('animOut', 'Out')),
-        !isText && h(Group, { title: 'Slow zoom' }, h('div', { className: 'vt-pair' },
-          h('button', { className: 'chip', disabled: off, onClick: () => zoom(1, 1.2) }, 'Zoom in'), h('button', { className: 'chip', disabled: off, onClick: () => zoom(1.2, 1) }, 'Zoom out'))));
+        !isText && h(Group, { title: 'Camera move' }, h('div', { className: 'vt-pair three' },
+          [['in', 'Zoom in'], ['out', 'Zoom out'], ['drift', 'Drift'], ['left', 'Left'], ['right', 'Right'], ['up', 'Down']].map(([id, name]) => h('button', { key: id, className: 'chip', disabled: off || n < 2, onClick: () => cam(id) }, name))),
+          music ? h(Slider, { label: 'On beats', min: 0, max: 1, step: .05, value: c.pulse || 0, show: c.pulse ? pct(c.pulse) : 'Off', disabled: off, reset: 0, onChange: v => set({ pulse: v || null }, 'pulse') })
+            : h('p', { className: 'vt-hint' }, 'To move with the music, select a music clip and press Find beats.')));
+    }
+    function steadyPart() {
+      const ready = m.shake && global.DZMotion.covers(p, c), on = c.steady || c.even;
+      if (busy) return h(Busy, busy);
+      return h(Fragment, null,
+        on && !ready && h('p', { className: 'vt-hint' }, 'This clip now shows a part that was not checked for shake.'),
+        !ready && h('button', { className: 'btn sm full', disabled: off, onClick: () => o.steady(c) }, on ? 'Check it again' : 'Steady shaky video'),
+        ready && h(Slider, { label: 'Steady', min: 0, max: 1, step: .05, value: c.steady || 0, show: c.steady ? pct(c.steady) : 'Off', disabled: off, onChange: v => set({ steady: v || null }, 'steady') }),
+        ready && c.steady > 0 && h('p', { className: 'vt-hint' }, `Zooms in ${Math.round((m.shake.zoom - 1) * c.steady * 100)}% to hide the moving edges.`),
+        ready && h(Check, { label: 'Even out flickering light', on: c.even, disabled: off, onChange: v => set({ even: v || null }) }));
     }
     const speed = () => h(Slider, { label: 'Speed', min: -2, max: 2, step: .1, value: Math.log2(c.speed), show: `${c.speed}×`, disabled: off, reset: 0,
       onChange: v => commit(T.setSpeed(p, c.id, Math.round(2 ** v * 100) / 100), 'speed' + c.id) });
@@ -262,6 +313,7 @@
         h(Slider, { label: 'Fade out', min: 0, max: top, step: .1, value: Math.min(c.fadeOut || 0, top), show: `${Math.min(c.fadeOut || 0, top).toFixed(1)}s`, disabled: off || c.muted, reset: 0, onChange: v => set({ fadeOut: v }, 'fadeOut') }),
         h(Check, { label: 'Mute this clip', on: c.muted, disabled: off, onChange: v => set({ muted: v }) }),
         visual && !c.muted && h('button', { className: 'btn sm full', disabled: off, onClick: () => commit(T.detachAudio(p, c.id)) }, 'Separate audio'),
+        h(CleanSound, { key: m.id, m, busy, disabled: off, onApply: o.cleanSound, onOriginal: p.media[m.from] ? o.originalSound : null }),
         !visual && h(Group, { title: 'Beats' },
           busy ? h('p', { className: 'vt-hint', role: 'status' }, busy.label)
             : !beats ? h(Fragment, null, h('p', { className: 'vt-hint' }, 'Marks the beats in music, so clips snap to them.'), h('button', { className: 'btn sm full', disabled: off, onClick: () => o.findBeats(m) }, 'Find beats'))

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "DASZFRAME — Video and Photo Studio",
-  "version": "6.1.0",
+  "version": "6.2.0",
   "description": "Edit video, make portrait collages and grade photos like film. Runs entirely on your device.",
   "action": {
     "default_title": "Open DASZFRAME Studio",

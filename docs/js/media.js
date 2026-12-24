@@ -148,28 +148,98 @@
       t.onerror = t.onabort = () => rej(t.error);
     });
   }
-  const saveProject = (p) => tx('project', 'readwrite', s => s.put(p, 'current'));
   const saveFile = (id) => tx('files', 'readwrite', s => s.put(files.get(id), id));
 
-  async function loadProject() {
-    const p = await tx('project', 'readonly', s => s.get('current'));
-    if (!p) return null;
-    const keys = await tx('files', 'readonly', s => s.getAllKeys());
-    for (const k of keys) {
-      if (p.media[k]) files.set(k, await tx('files', 'readonly', s => s.get(k)));
-      else await tx('files', 'readwrite', s => s.delete(k));
+  // Projects are kept by id. 'open' holds the id of the one last open. Older
+  // versions kept a single project under 'current'; it moves over on first use.
+  const saveProject = async (p) => { await tx('project', 'readwrite', s => { s.put({ ...p, edited: Date.now() }, p.id); s.put(p.id, 'open'); }); };
+  async function allProjects() {
+    const old = await tx('project', 'readonly', s => s.get('current'));
+    if (old) {
+      const id = old.id || T.uid() + T.uid();
+      await tx('project', 'readwrite', s => { s.put({ ...old, id, edited: old.edited || Date.now() }, id); s.put(id, 'open'); s.delete('current'); });
     }
-    await Promise.all(Object.values(p.media).filter(m => m.kind === 'image' && files.has(m.id))
-      .map(m => loadImage(m.id).catch(() => {})));
+    return (await tx('project', 'readonly', s => s.getAll())).filter(p => p && p.media && p.id);
+  }
+  // Remove stored files that no project uses.
+  async function prune(all) {
+    const used = new Set(all.flatMap(p => Object.keys(p.media)));
+    for (const k of await tx('files', 'readonly', s => s.getAllKeys())) if (!used.has(k)) await tx('files', 'readwrite', s => s.delete(k));
+  }
+  async function loadProject(id) {
+    const all = await allProjects(), want = id || await tx('project', 'readonly', s => s.get('open'));
+    if (!id) await prune(all);
+    let p = all.find(o => o.id === want);
+    if (!p) return null;
+    // Stickers no longer on the timeline are not listed anywhere, so let them go.
+    const media = Object.fromEntries(Object.entries(p.media).filter(([k, m]) => !m.sticker || p.clips.some(c => c.mediaId === k)));
+    p = { ...p, media };
+    for (const k of Object.keys(media)) { const f = await tx('files', 'readonly', s => s.get(k)); if (f) files.set(k, f); }
+    await Promise.all(Object.values(media).filter(m => m.kind === 'image' && files.has(m.id)).map(m => loadImage(m.id).catch(() => {})));
+    await tx('project', 'readwrite', s => s.put(p.id, 'open'));
     return p;
   }
-  async function clearProject() {
-    [...files.keys()].forEach(release);
-    await tx('project', 'readwrite', s => s.clear());
-    await tx('files', 'readwrite', s => s.clear());
+  async function listProjects() {
+    const all = await allProjects(), sizes = new Map();
+    for (const p of all) for (const k of Object.keys(p.media)) if (!sizes.has(k)) { const f = await tx('files', 'readonly', s => s.get(k)); sizes.set(k, f ? f.size : 0); }
+    return all.sort((a, b) => (b.edited || 0) - (a.edited || 0))
+      .map(p => ({ id: p.id, name: p.name, edited: p.edited, length: T.timecode(p, T.duration(p)).slice(0, -3), bytes: Object.keys(p.media).reduce((n, k) => n + sizes.get(k), 0) }));
+  }
+  async function deleteProject(id) {
+    await tx('project', 'readwrite', s => s.delete(id));
+    await prune(await allProjects());
+  }
+  const closeProject = async () => { [...files.keys()].forEach(release); await tx('project', 'readwrite', s => s.delete('open')); };
+
+  // A project file: a first line, the length of the plan, the plan as JSON,
+  // then every media file one after the other.
+  const MAGIC = 'DASZFRAME PROJECT 1\n';
+  function packProject(p) {
+    const list = Object.keys(p.media).filter(k => files.has(k)), luts = [];
+    const missing = Object.keys(p.media).length - list.length;
+    const clips = p.clips.map(c => { // clips often share one colour file, so write it once
+      if (!c.grade || !c.grade.lutData) return c;
+      let i = luts.indexOf(c.grade.lutData);
+      if (i < 0) i = luts.push(c.grade.lutData) - 1;
+      return { ...c, grade: { ...c.grade, lutData: i } };
+    });
+    const plan = new TextEncoder().encode(JSON.stringify({ project: { ...p, clips }, luts, files: list.map(k => ({ id: k, name: files.get(k).name || p.media[k].name, type: files.get(k).type, size: files.get(k).size })) }));
+    const n = new DataView(new ArrayBuffer(4));
+    n.setUint32(0, plan.length, true);
+    return { blob: new Blob([MAGIC, n, plan, ...list.map(k => files.get(k))], { type: 'application/octet-stream' }), missing };
+  }
+  // Reads a project file and stores it as a new project. Returns its id.
+  async function unpackProject(file, tick) {
+    const odd = () => new Error('This is not a DASZFRAME video project, or it is damaged.'), start = MAGIC.length + 4;
+    const head = await file.slice(0, start).arrayBuffer();
+    if (head.byteLength < start || new TextDecoder().decode(head.slice(0, MAGIC.length)) !== MAGIC) throw odd();
+    const len = new DataView(head).getUint32(MAGIC.length, true);
+    let plan;
+    try { plan = JSON.parse(await file.slice(start, start + len).text()); } catch (_) { throw odd(); }
+    const q = plan.project, ok = (l) => Array.isArray(l);
+    if (!q || !ok(q.clips) || !ok(q.tracks) || !ok(plan.files) || typeof q.media !== 'object' || !q.tracks.some(t => t.kind === 'video')) throw odd();
+    if (plan.files.reduce((n, f) => n + f.size, start + len) !== file.size) throw new Error('Part of this project file is missing. Copy it over again.');
+    // Fresh ids, so opening the same file twice never touches the first copy.
+    const ids = new Map(Object.keys(q.media).map(k => [k, T.uid() + T.uid()])), id = T.uid() + T.uid(), media = {}, turn = (k) => ids.get(k) || k;
+    for (const [k, m] of Object.entries(q.media)) media[turn(k)] = { ...m, id: turn(k), ...(m.from && { from: turn(m.from) }), ...(m.back && { back: { ...m.back, media: turn(m.back.media) } }) };
+    const clips = q.clips.map(c => ({ ...c, mediaId: c.mediaId && turn(c.mediaId), ...(c.pin && { pin: { ...c.pin, media: turn(c.pin.media) } }), ...(c.grade && typeof c.grade.lutData === 'number' && { grade: { ...c.grade, lutData: (plan.luts || [])[c.grade.lutData] } }) }));
+    const kept = clips.filter(c => (c.text || media[c.mediaId]) && q.tracks.some(t => t.id === c.trackId) && Number.isFinite(c.start) && c.dur > 0);
+    let at = start + len;
+    try {
+      for (const [i, f] of plan.files.entries()) {
+        tick(i, plan.files.length);
+        if (ids.has(f.id)) await tx('files', 'readwrite', s => s.put(new File([file.slice(at, at + f.size)], String(f.name), { type: String(f.type || '') }), turn(f.id)));
+        at += f.size;
+      }
+      await tx('project', 'readwrite', s => s.put({ ...q, id, media, clips: kept, edited: Date.now() }, id));
+    } catch (err) {
+      await tx('files', 'readwrite', s => { ids.forEach(k => s.delete(k)); }).catch(() => {});
+      throw err.name === 'QuotaExceededError' ? new Error('There is not enough browser storage for this project.') : err;
+    }
+    return id;
   }
 
-  global.DZMedia = { files, art, url, importFile, images, prepare, release, forMask, once, saveProject, saveFile, loadProject, clearProject, PEAKS_PER_SECOND };
+  global.DZMedia = { files, art, url, importFile, images, prepare, release, forMask, once, saveProject, saveFile, loadProject, listProjects, deleteProject, closeProject, packProject, unpackProject, PEAKS_PER_SECOND };
 
   // ══ Player ═════════════════════════════════════════════════════════════════
   const LOOK_AHEAD = 2.5;   // seconds before a clip starts that it is lined up
@@ -211,15 +281,18 @@
 
     element(c) {
       let e = this.els.get(c.id);
+      if (e && e.media !== c.mediaId) { this.drop(c.id); this.masks.delete(c.id); e = null; } // now uses another file
       if (!e) {
         const isVideo = (T.trackOf(this.project, c.trackId) || {}).kind === 'video';
         const el = document.createElement(isVideo ? 'video' : 'audio');
         el.preload = 'auto'; el.playsInline = true;
-        e = { el, want: null };
+        e = { el, want: null, media: c.mediaId };
         el.addEventListener('seeked', () => {
           if (e.want !== null) { const t = e.want; e.want = null; el.currentTime = t; } else if (!this.playing) this.draw();
         });
         el.addEventListener('loadeddata', () => { if (!this.playing) this.draw(); });
+        // The new picture can arrive just after `seeked`, so draw again when it does.
+        if (isVideo && el.requestVideoFrameCallback) { const fresh = () => { if (!this.playing) this.draw(); el.requestVideoFrameCallback(fresh); }; el.requestVideoFrameCallback(fresh); }
         el.src = global.DZMedia.url(c.mediaId);
         this.els.set(c.id, e);
       }
@@ -252,7 +325,8 @@
         if (c.volume > 1 && !e.gain) e.gain = booster(el);
         if (e.gain) { e.gain.gain.value = gain; el.volume = 1; if (this.playing && audio.state === 'suspended') audio.resume(); }
         else el.volume = Math.min(1, gain);
-        if (el.playbackRate !== c.speed) el.playbackRate = c.speed;
+        const rate = Math.max(.0625, Math.min(16, T.speedAt(c, live ? f : c.start)));
+        if (Math.abs(el.playbackRate / rate - 1) > .02 || (!c.ramp && el.playbackRate !== rate)) el.playbackRate = rate;
         const t = Math.min(m.duration - .001, T.sourceTime(p, c, live ? f : c.start));
         if (live && this.playing) {
           if (Math.abs(el.currentTime - t) > DRIFT && !el.seeking && t < m.duration - .1) el.currentTime = t;
@@ -260,7 +334,8 @@
         } else {
           if (!el.paused) el.pause();
           // The middle of the frame avoids landing on the one before it.
-          this.seek(e, Math.min(m.duration - .001, t + .5 / p.fps * c.speed));
+          // Right at the end, Chrome can show black instead of the last picture.
+          this.seek(e, Math.max(0, Math.min(m.duration - .02, t + .5 / p.fps * c.speed)));
         }
       });
       [...this.els.keys()].forEach(id => { if (!keep.has(id)) this.drop(id); });

@@ -5,7 +5,7 @@
 (function (global) {
   'use strict';
   const { createElement: h, useState, useRef, useEffect, useLayoutEffect, useReducer } = React;
-  const T = global.DZTimeline, M = global.DZMedia, C = global.DZCompose, P = global.DZPanels, Z = global.DZTools;
+  const T = global.DZTimeline, M = global.DZMedia, C = global.DZCompose, P = global.DZPanels, Z = global.DZTools, Q = global.DZParts, V = global.DZMotion;
 
   const HEAD = 108, RULER = 26, NEW_ROW = 22, SNAP_PX = 8, MIN_PPS = 1, MAX_PPS = 900;
   const ROW = { video: 58, audio: 46 };
@@ -40,11 +40,11 @@
       const x = cv.getContext('2d');
       x.scale(dpr, dpr);
       if (!a) return;
-      const at = (px) => clip.in + (px + from) / pps * clip.speed;
+      const at = (px) => T.sourceTime(p, clip, clip.start + (px + from) / pps * p.fps);
       const marks = () => {
         if (!m.beats) return;
         x.fillStyle = 'rgba(238,234,228,.75)';
-        m.beats.forEach(t => { const q = (t - clip.in) / clip.speed * pps - from; if (q >= 0 && q < w) x.fillRect(q, 0, 1, 7); });
+        m.beats.forEach(t => { const q = (T.frameOf(p, clip, t) - clip.start) / p.fps * pps - from; if (q >= 0 && q < w) x.fillRect(q, 0, 1, 7); });
       };
       const fades = () => {
         const full = clip.dur / p.fps * pps;
@@ -110,10 +110,10 @@
   }
 
   // The picture, with handles to move, size and turn the selected clip on it.
-  function Preview({ p, clip, onPick, onPlace, onType, apiRef, hint }) {
+  function Preview({ p, clip, aim, onAim, onPick, onPlace, onType, apiRef, hint }) {
     const box = useRef(null), cv = useRef(null), frameRef = useRef(null);
     const [size, setSize] = useState({ w: 0, h: 0 });
-    const [guide, setGuide] = useState(null);
+    const [guide, setGuide] = useState(null), [box2, setBox2] = useState(null);
     useEffect(() => {
       const ro = new ResizeObserver(() => {
         if (!box.current) return;
@@ -177,6 +177,17 @@
       const esc = (ev) => { if (ev.key === 'Escape') { ev.stopImmediatePropagation(); stop(false); } };
       global.addEventListener('pointermove', move); global.addEventListener('pointerup', up); global.addEventListener('pointercancel', cancel); global.addEventListener('keydown', esc, true);
     }
+    // Draw a box around something to track.
+    function drawBox(e) {
+      if (e.button) return;
+      e.preventDefault(); e.stopPropagation();
+      const r = cv.current.getBoundingClientRect(), at = (ev) => [clamp(ev.clientX - r.left, 0, size.w), clamp(ev.clientY - r.top, 0, size.h)], a = at(e);
+      let q = null;
+      const move = (ev) => { const b = at(ev); q = { x: Math.min(a[0], b[0]), y: Math.min(a[1], b[1]), w: Math.abs(a[0] - b[0]), h: Math.abs(a[1] - b[1]) }; setBox2(q); };
+      const stop = () => { global.removeEventListener('pointermove', move); global.removeEventListener('pointerup', up); global.removeEventListener('pointercancel', stop); setBox2(null); };
+      const up = () => { stop(); if (q && q.w > 6 && q.h > 6) onAim(q, size); };
+      global.addEventListener('pointermove', move); global.addEventListener('pointerup', up); global.addEventListener('pointercancel', stop);
+    }
     function press(e) {
       if (e.button) return;
       e.preventDefault();
@@ -192,6 +203,7 @@
     return h('div', { className: 'vt-preview', ref: box, onPointerDown: press, onDoubleClick: () => clip && clip.text && onType() },
       h('div', { className: 'vt-screen', style: size },
         h('canvas', { ref: cv, style: size, 'aria-label': 'Video preview' }),
+        aim && h('div', { className: 'vt-aim', onPointerDown: drawBox }, box2 && h('i', { style: { left: box2.x, top: box2.y, width: box2.w, height: box2.h } })),
         guide && guide.x && h('i', { className: 'vt-guide v' }), guide && guide.y && h('i', { className: 'vt-guide h' }),
         h('div', { className: 'vt-frame', ref: frameRef },
           ['nw', 'ne', 'se', 'sw'].map(k => h('b', { key: k, className: k, onPointerDown: e => { e.preventDefault(); e.stopPropagation(); drag(e, clip, 'size'); } })),
@@ -298,7 +310,8 @@
     const [busy, setBusy] = useState('');
     const [live, setLive] = useState(null);     // {project, ghost, line, over} while dragging
     const [height, setHeight] = useState(() => clamp(Math.round(global.innerHeight * .4), 210, 400));
-    const [confirmNew, setConfirmNew] = useState(false);
+    const [projects, setProjects] = useState(false), [fileJob, setFileJob] = useState('');
+    const [aim, setAim] = useState(null), [object, setObject] = useState(null); // clip whose object is being chosen
     const [exporting, setExporting] = useState(false);
     const [left, setLeft] = useState('media'), [tab, setTab] = useState('frame'), [allCaptions, setAllCaptions] = useState(true);
     const [job, setJob] = useState(null);       // {label, cancel} while a tool is working
@@ -344,7 +357,7 @@
     useEffect(() => {
       alive.current = true;
       if (!store.loaded) store.loaded = M.loadProject().then(saved => {
-        if (saved && !Object.keys(store.project.media).length) { store.project = saved; player.setProject(saved); }
+        if (saved && !Object.keys(store.project.media).length) { store.project = saved; store.saved = true; player.setProject(saved); }
       }).catch(() => { store.noSave = true; });
       store.loaded.then(() => {
         store.ready = true;
@@ -361,7 +374,8 @@
     }, []);
     useEffect(() => {
       if (!store.ready || store.noSave) return;
-      const t = setTimeout(() => M.saveProject(store.project).catch(saveFailed), 500);
+      if (!store.saved && !p.clips.length && !Object.keys(p.media).length) return; // nothing worth keeping yet
+      const t = setTimeout(() => { if (store.project !== p) return; store.saved = true; M.saveProject(store.project).catch(saveFailed); }, 500);
       return () => clearTimeout(t);
     }, [p]);
     function saveFailed() {
@@ -477,13 +491,56 @@
       commit(next); setSel([id]);
     }
     function forgetMedia(m) { commit(T.removeMedia(p, m.id)); setSel([]); }
-    async function startNew() {
-      player.pause();
-      await M.clearProject().catch(() => {});
-      Object.assign(store, { project: T.create(), past: [], future: [], key: null, clipboard: [] });
-      player.setProject(store.project); player.seekTo(0);
-      setSel([]); setConfirmNew(false); setNotice(''); render();
+    // ── Projects ─────────────────────────────────────────────────────────────
+    const saveNow = async () => { const q = store.project; if (!store.noSave && (store.saved || q.clips.length || Object.keys(q.media).length)) { store.saved = true; await M.saveProject(q); } };
+    function show(q, saved) {
+      Object.assign(store, { project: q, saved, past: [], future: [], key: null, clipboard: [] });
+      player.setProject(q); player.seekTo(0);
+      setSel([]); setAim(null); setProjects(false); setNotice(''); render();
+      C.loadFonts(q.clips.filter(c => c.text).map(c => c.text.font)).then(redraw);
+      Object.values(q.media).forEach(m => M.prepare(m, () => alive.current && artChanged()));
     }
+    async function fileWork(label, work) {
+      if (job) return setNotice('Wait for the tool that is running to finish, or cancel it first.');
+      player.pause(); setFileJob(label);
+      try { await work(); } catch (err) { console.warn(label, err); setNotice(err.name === 'QuotaExceededError' ? 'There is not enough free space for that.' : err.message || 'That didn\'t work.'); setProjects(false); }
+      setFileJob('');
+    }
+    const openProject = (id) => fileWork('Opening', async () => {
+      await saveNow();
+      const back = store.saved && store.project.id;
+      store.project = T.create(); player.setProject(store.project); await M.closeProject();
+      const q = await M.loadProject(id).catch(() => null) || back && await M.loadProject(back);
+      show(q || T.create(), !!q);
+      if (!q || q.id !== id) setNotice('That project could not be opened.');
+    });
+    const startNew = () => fileWork('Starting a new video', async () => {
+      await saveNow();
+      const q = T.create();
+      store.project = q; player.setProject(q); await M.closeProject().catch(() => {});
+      show(q, false);
+    });
+    async function deleteProject(id) {
+      if (id === store.project.id) { const q = T.create(); store.project = q; player.setProject(q); await M.closeProject().catch(() => {}); await M.deleteProject(id); show(q, false); setProjects(true); }
+      else await M.deleteProject(id);
+    }
+    const saveToFile = () => fileWork('Saving the project file', async () => {
+      const { blob, missing } = M.packProject(store.project), name = (store.project.name.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'Untitled video') + '.daszvideo';
+      if (global.showSaveFilePicker) {
+        let handle;
+        try { handle = await global.showSaveFilePicker({ suggestedName: name, types: [{ description: 'DASZFRAME project', accept: { 'application/octet-stream': ['.daszvideo'] } }] }); }
+        catch (err) { if (err.name === 'AbortError') return; }
+        if (handle) { const w = await handle.createWritable(); try { await w.write(blob); await w.close(); } catch (err) { await w.abort().catch(() => {}); throw err; } setProjects(false); return setNotice(`${handle.name} is saved.${missing ? ` ${plural(missing, 'missing file')} could not be included.` : ''}`); }
+      }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = name; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 120000);
+      setProjects(false); setNotice(missing ? `${name} is saved without ${plural(missing, 'missing file')}.` : `${name} is saved.`);
+    });
+    const loadFromFile = (f) => fileWork('Reading the project file', async () => {
+      const id = await M.unpackProject(f, (i, n) => alive.current && setFileJob(`Copying file ${i + 1} of ${n}`));
+      await openProject(id);
+    });
 
     // ── Text, tools and voice ────────────────────────────────────────────────
     const redraw = () => { player.draw(); if (placeRef.current) placeRef.current(); };
@@ -534,6 +591,90 @@
       C.loadFonts([s.text.font]).then(redraw);
     }
     const trackFaces = (c) => runTool('Finding faces', async (show, signal) => { const { faces, path } = await Z.trackFaces(p, c, show, signal); addToMedia(c.mediaId, { faces, path }); });
+    // ── Clean sound, steadying, tracking and playing backwards ───────────────
+    // Add a file a tool made. The clips that should use it are changed in `use`.
+    async function addMade(file, extra, use) {
+      const made = { ...await M.importFile(file), ...extra };
+      if (!store.noSave) M.saveFile(made.id).catch(saveFailed);
+      const q = store.project;
+      commit(use({ ...q, media: { ...q.media, [made.id]: made } }, made.id));
+      M.prepare(made, () => alive.current && artChanged());
+    }
+    const cleanSound = (m, recipe) => runTool('Cleaning the sound', async (show, signal) => {
+      const orig = p.media[m.from] || m;
+      const file = await Z.cleanSound(orig, recipe, show, signal), { id, name, duration, w, h: hh, kind, ...found } = orig;
+      await addMade(file, { ...found, name: name.replace(/\.[^.]+$/, '') + ' clean', from: orig.id, recipe }, (q, made) => T.swapMedia(T.swapMedia(q, m.id, made), orig.id, made));
+    });
+    function originalSound(m) { commit(T.swapMedia(p, m.id, m.from)); }
+    const steady = (c) => runTool('Checking for shake', async (show, signal) => {
+      const same = p.clips.filter(o => o.mediaId === c.mediaId && (o.id === c.id || o.steady || o.even)), shake = await V.measure(p, c, show, signal, same), q = store.project;
+      if (q.media[c.mediaId]) commit({ ...q, media: { ...q.media, [c.mediaId]: { ...q.media[c.mediaId], shake } }, clips: q.clips.map(o => o.id === c.id && !o.steady && !o.even ? { ...o, steady: 1 } : o) });
+    });
+    function startAim(c) {
+      if (aim) return setAim(null);
+      player.pause();
+      if (now() < c.start || now() >= T.end(c)) goTo(c.start);
+      setAim(c.id);
+    }
+    function aimed(b, size) {
+      const c = p.clips.find(o => o.id === aim), at = C.toMedia(p, c, now(), size.w, size.h, b);
+      setAim(null);
+      if (!c || !at) return setNotice('Draw the box on the clip itself.');
+      runTool('Following the object', async (show, signal) => {
+        const m = p.media[c.mediaId], got = await V.track(p, c, T.sourceTime(p, c, now()), at, show, signal), { lost, ...tr } = got, q = store.project, list = (q.media[m.id] || m).tracks || [];
+        let n = 1;
+        while (list.some(t => t.name === `Object ${n}`)) n++;
+        const id = T.uid();
+        addToMedia(m.id, { tracks: [...list, { ...tr, id, name: `Object ${n}` }] }); setObject(id);
+        setNotice(lost > .08 ? `The object was hard to see for ${Math.round(lost * 100)}% of the clip. Watch it through, and draw a tighter box if the tracking slips.` : '');
+      });
+    }
+    // Hold a clip to a tracked object, with its size there as the measure for growing.
+    const pinFor = (q, c, media, track) => { const host = q.clips.find(o => o.mediaId === media && o.id !== c.id), f = clamp(now(), c.start, T.end(c) - 1), at = C.pinPoint(q, { ...c, pin: { media, track } }, f, q.w, q.h); return host && at ? { media, track, w: Math.max(.01, at.w), grow: false } : null; };
+    function pinTo(c, target) {
+      if (!target) return commit(T.patch(p, c.id, { pin: null }));
+      const pin = pinFor(p, c, target[0], target[1]);
+      if (pin) commit(T.patch(p, c.id, { pin, x: 0, y: c.text ? -.14 : 0, keys: null }));
+    }
+    function addPinned(c, track) {
+      const at = clamp(now(), c.start, T.end(c) - 1);
+      let [next, id] = T.addText(p, at, { ...C.TEXT_DEFAULTS, ...C.TEXT_STYLES.find(s => s.id === 'label').text, value: 'Your text' });
+      const made = next.clips.find(o => o.id === id);
+      next = T.patch(next, id, { dur: Math.min(made.dur, T.end(c) - at), y: -.14, pin: pinFor(next, made, c.mediaId, track.id) });
+      commit(next); setSel([id]); setTab('text'); C.loadFonts(['Poppins']).then(redraw);
+    }
+    const backwards = (c) => runTool('Turning it around', async (show, signal) => {
+      const m = p.media[c.mediaId], file = await V.reverse(p, c, show, signal), a = c.in, b = Math.min(m.duration, c.in + c.dur / p.fps * c.speed);
+      await addMade(file, { back: { media: m.id, a, b } }, (q, id) => {
+        const o = q.clips.find(x => x.id === c.id);
+        if (!o) return q;
+        const n = { ...o, mediaId: id, in: 0, steady: null, even: null, hideFaces: null, hideTrack: null, follow: null, followTrack: null, faceUp: null };
+        return T.tidy(T.patch(q, c.id, { ...n, dur: Math.min(o.dur, T.maxDur(q, n)) }));
+      });
+      if (c.hideFaces || c.hideTrack) setNotice('The blur was removed, because the turned-around copy has to be searched again. Find the faces or the object once more.');
+    });
+    function forwards(c) {
+      const k = p.media[c.mediaId].back, used = c.dur / p.fps * c.speed;
+      if (!p.media[k.media]) return setNotice('The original file is no longer in Media.');
+      commit(T.patch(p, c.id, { mediaId: k.media, in: Math.max(0, k.b - c.in - used) }));
+    }
+    // ── Stickers and styles ──────────────────────────────────────────────────
+    async function addSticker({ key, make }) {
+      try {
+        let m = Object.values(store.project.media).find(o => o.sticker === key && M.files.has(o.id));
+        if (!m) {
+          m = { ...await M.importFile(await make()), sticker: key };
+          if (!store.noSave) M.saveFile(m.id).catch(saveFailed);
+          M.prepare(m, () => alive.current && artChanged());
+        }
+        const q = store.project, [next, id] = T.addSticker({ ...q, media: { ...q.media, [m.id]: m } }, m.id, now(), { animIn: { type: 'pop', dur: 12 } });
+        commit(next); setSel([id]); setTab('frame');
+      } catch (err) { console.warn('Sticker', err); setNotice('That sticker could not be added.'); }
+    }
+    function applyStyle(s) {
+      const next = global.DZKit.applyStyle(p, s);
+      commit(next); C.loadFonts(next.clips.filter(c => c.text).map(c => c.text.font)).then(redraw);
+    }
     const findBeats = (m) => runTool('Finding beats', async () => addToMedia(m.id, { beats: await Z.findBeats(m) }));
     function cutToBeats(c, every) {
       const all = T.clipBeats(p, c).filter((_, i) => i % every === 0), next = T.cutToBeats(p, all);
@@ -623,7 +764,8 @@
       if (/^(TEXTAREA|SELECT)$/.test(tag) || (tag === 'INPUT' && el.type !== 'range')) return;
       if (tag === 'INPUT' && /^(arrow|home|end)/.test(k)) return;
       if (exporting || rec) { if (rec && k === ' ') { e.preventDefault(); record(); } return; }
-      if (confirmNew) { if (k === 'escape') setConfirmNew(false); return; }
+      if (projects) return;
+      if (aim && k === 'escape') return setAim(null);
       if (dragRef.current) { if (k === 'escape') dragRef.current.cancel(); return; }
       if (k === ' ' && tag === 'BUTTON' && el.matches(':focus-visible')) return;
       const run = (fn) => { e.preventDefault(); fn(); };
@@ -823,10 +965,12 @@
         !ghost && !row.t.locked && ['start', 'end'].map(side => h('i', { key: side, className: `vt-edge ${side}`, onPointerDown: e => grabEdge(e, c, side) })));
     }
 
-    const media = Object.values(p.media);
-    const tabs = h('div', { className: 'vt-tabs', role: 'tablist' }, [['media', 'Media'], ['text', 'Text'], ['captions', 'Captions']].map(([id, name]) => h('button', { key: id, role: 'tab', 'aria-selected': left === id, className: left === id ? 'on' : '', onClick: () => openLeft(id) }, name)));
+    const media = Object.values(p.media).filter(m => !m.sticker);
+    const tabs = h('div', { className: 'vt-tabs', role: 'tablist' }, [['media', 'Media'], ['text', 'Text'], ['captions', 'Captions'], ['stickers', 'Stickers'], ['styles', 'Styles']].map(([id, name]) => h('button', { key: id, role: 'tab', 'aria-selected': left === id, className: left === id ? 'on' : '', onClick: () => openLeft(id) }, name)));
     const bin = h('section', { className: 'vt-bin', 'aria-label': 'Add to the video' }, tabs,
       left === 'text' && h(P.TextPanel, { onAdd: addText }),
+      left === 'stickers' && h(Q.StickerPanel, { onAdd: addSticker }),
+      left === 'styles' && h(Q.StylePanel, { onApply: applyStyle, ready: T.clipsOn(p, T.mainTrack(p).id).length > 0 }),
       left === 'captions' && h(P.CaptionPanel, { p, total, player, say: setNotice, busy: job, onListen: makeCaptions, onStyle: styleCaptions, onLines: setCaptionLines, onAddOne: addCaption, onEdit: (id, value) => commit(T.patch(p, id, { text: { ...p.clips.find(c => c.id === id).text, value } }), 'text' + id), onJump: c => { goTo(c.start); setSel([c.id]); setTab('text'); } }),
       left === 'media' && h('div', { className: 'vt-import' },
         h('button', { className: 'btn sm pri full', onClick: () => fileRef.current.click(), disabled: !!busy }, busy || 'Import files'),
@@ -848,7 +992,7 @@
 
     const one = picked.length === 1 ? picked[0] : null;
     keyedRef.current = one ? keyedRef.current || 1 : 0;
-    const settings = one ? h(P.Settings, { p, clip: one, frame: player.frame, commit, tab, setTab, busy: job, redraw, wordsRef, allCaptions, setAllCaptions, trackFaces, findBeats, cutToBeats })
+    const settings = one ? h(P.Settings, { p, clip: one, frame: player.frame, commit, tab, setTab, busy: job, redraw, wordsRef, allCaptions, setAllCaptions, trackFaces, findBeats, cutToBeats, say: setNotice, cleanSound, originalSound, steady, aim: startAim, aiming: aim === one.id, object, setObject, pinTo, addPinned, backwards, forwards })
       : h('div', { className: 'vt-side-body' }, h('p', { className: 'vt-hint' }, !picked.length ? 'Select a clip to change its size, look, motion or sound.' : `${picked.length} clips selected. Drag one to move them together, or press Delete to remove them.`));
 
     const shapeId = (SHAPES.find(s => s.w === p.w && s.h === p.h) || { id: 'clip' }).id;
@@ -871,9 +1015,9 @@
                 const s = SHAPES.find(o => o.id === e.target.value);
                 commit(s ? { ...p, w: s.w, h: s.h, sized: true } : { ...p, sized: false });
               } }, SHAPES.map(s => h('option', { key: s.id, value: s.id }, s.name)), h('option', { value: 'clip' }, 'Match first clip')),
-            h('button', { className: 'btn xs ghost', onClick: () => p.clips.length || media.length ? setConfirmNew(true) : startNew() }, 'New video'),
+            h('button', { className: 'btn xs ghost', onClick: () => { player.pause(); saveNow().catch(() => {}).then(() => setProjects(true)); } }, 'Projects'),
             h('button', { className: 'btn xs pri', disabled: !total, onClick: () => { player.pause(); setExporting(true); } }, 'Export')),
-          h(Preview, { p, clip: one, apiRef: placeRef, onPick: c => setSel(c ? [c.id] : []), onPlace: placeClip, onType: () => { setTab('text'); setTimeout(() => wordsRef.current && wordsRef.current.focus()); },
+          h(Preview, { p, clip: one, aim: !!aim && !!one && one.id === aim, onAim: aimed, apiRef: placeRef, onPick: c => setSel(c ? [c.id] : []), onPlace: placeClip, onType: () => { setTab('text'); setTimeout(() => wordsRef.current && wordsRef.current.focus()); },
             hint: !p.clips.length && (media.length ? 'Drag something from Media onto the timeline, or press its + button.' : 'Import video, music or pictures to begin. Your files stay on this device.') }),
           h('div', { className: 'vt-transport' },
             tool('⏮', 'Go to start (Home)', () => goTo(0)),
@@ -922,13 +1066,7 @@
             h('div', { className: 'vt-playhead-clip', style: { left: HEAD, width: contentW } }, h('div', { className: 'vt-playhead', ref: headRef }))))),
 
       exporting && h(ExportWindow, { p, onClose: () => setExporting(false) }),
-      confirmNew && h('div', { className: 'modal-bg', onClick: () => setConfirmNew(false) },
-        h('div', { className: 'modal', role: 'alertdialog', 'aria-modal': true, 'aria-label': 'Start a new video', style: { width: 340 }, onClick: e => e.stopPropagation() },
-          h('div', { className: 'modal-title' }, 'Start a new video?'),
-          h('p', { className: 'vt-hint' }, `"${p.name}" and its imported files will be removed from this browser. The originals on your computer are not touched. This can't be undone.`),
-          h('div', { style: { display: 'flex', gap: 6, justifyContent: 'flex-end', marginTop: 14 } },
-            h('button', { className: 'btn', autoFocus: true, onClick: () => setConfirmNew(false) }, 'Keep editing'),
-            h('button', { className: 'btn red', onClick: startNew }, 'Remove and start new')))));
+      projects && h(Q.Projects, { current: store.saved ? p.id : null, busy: fileJob, onClose: () => setProjects(false), onOpen: openProject, onNew: startNew, onSave: saveToFile, onLoad: loadFromFile, onDelete: deleteProject }));
 
     function toggle(t, key, name, undoName) {
       const on = !!t[key];
