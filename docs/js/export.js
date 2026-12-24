@@ -152,6 +152,46 @@
   // Round off peaks when several loud clips add up, instead of clipping hard.
   const soft = (v) => { const a = Math.abs(v); return a <= .9 ? v : Math.sign(v) * (.9 + .1 * Math.tanh((a - .9) / .1)); };
 
+  /* Mix the chosen clips to one 16 kHz mono track, for the speech model. Volume and
+     fades are ignored so quiet voices are still heard. → Float32Array */
+  async function mixDown(p, clips, { onProgress, signal }) {
+    const B = await load(), SR = 16000, out = new Float32Array(Math.ceil(T.duration(p) / p.fps * SR)), inputs = new Map();
+    // Low-pass before keeping every third sample, or high sounds fold into speech.
+    const taps = Float32Array.from({ length: 49 }, (_, i) => { const n = i - 24, a = Math.PI * n * .3; return (n ? Math.sin(a) / a : 1) * .3 * (.54 + .46 * Math.cos(Math.PI * n / 24)); });
+    const whole = clips.reduce((s, c) => s + c.dur, 0);
+    let done = 0;
+    try {
+      for (const c of clips) {
+        const m = p.media[c.mediaId];
+        if (!M.files.has(m.id)) throw new Error(`"${m.name}" is missing. Import it again first.`);
+        if (!inputs.has(m.id)) {
+          const input = new B.Input({ source: new B.BlobSource(M.files.get(m.id)), formats: B.ALL_FORMATS });
+          inputs.set(m.id, { input });
+          const track = await input.getPrimaryAudioTrack();
+          if (track && !await track.canDecode()) throw new Error(`The sound in "${m.name}" can't be read. Convert it to MP4 and import it again.`);
+          inputs.get(m.id).track = track;
+        }
+        const { track } = inputs.get(m.id);
+        if (!track) { done += c.dur; continue; }
+        const v = new Voice(new B.AudioBufferSink(track), c, c.dur / p.fps), at = Math.round(c.start / p.fps * SR), n = Math.round(c.dur / p.fps * SR);
+        let tail = new Float32Array(48), k = 0;
+        try {
+          while (k < n) {
+            if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+            const [l, r] = await v.take(RATE), x = new Float32Array(48 + RATE);
+            x.set(tail); for (let i = 0; i < RATE; i++) x[48 + i] = (l[i] + r[i]) / 2;
+            tail = x.slice(RATE);
+            // The filter looks back 48 samples; the 8-sample delay is far below a word's length.
+            for (let i = 0; i < SR && k < n; i++, k++) { let s = 0; for (let j = 0; j < 49; j++) s += x[i * 3 + j] * taps[j]; if (at + k < out.length) out[at + k] += s; }
+            onProgress(Math.min(1, (done + c.dur * k / n) / whole)); await breathe();
+          }
+        } finally { v.close(); }
+        done += c.dur;
+      }
+    } finally { inputs.forEach(e => e.input.dispose()); }
+    return out;
+  }
+
   // Lets the page repaint. Unlike a timer, it is not slowed in a hidden tab.
   const breathe = () => new Promise(res => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); res(); }; c.port2.postMessage(0); });
 
@@ -284,5 +324,5 @@
     }
   }
 
-  global.DZExport = { render, sizes, estimate, load, Voice };
+  global.DZExport = { render, mixDown, sizes, estimate, load, Voice };
 })(window);

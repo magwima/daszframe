@@ -31,6 +31,16 @@
     { id: 'comic', name: 'Comic', text: { font: 'Bangers', size: .16, color: '#ffffff', outline: .12, outlineColor: '#d6293e', shadow: 0 } },
     { id: 'type', name: 'Typewriter', text: { font: 'Space Mono', size: .062, box: .75, shadow: 0 }, animIn: { type: 'type', dur: 45 } },
   ];
+  // How a caption shows the word being spoken: text.speak = {mode, color}
+  const SPEAK = [['none', 'Off'], ['color', 'Colour the word'], ['box', 'Box behind the word'], ['grow', 'Make the word bigger'], ['fill', 'Fill in as spoken'], ['build', 'Appear one by one']];
+  const CAPTION_STYLES = [
+    { id: 'plain', name: 'Plain', text: { font: 'Montserrat', size: .062, outline: .13, box: 0, shadow: 0, caps: false, color: '#ffffff', speak: null } },
+    { id: 'glow', name: 'Yellow word', text: { font: 'Montserrat', size: .066, outline: .14, box: 0, shadow: 0, caps: false, color: '#ffffff', speak: { mode: 'color', color: '#ffe14d' } } },
+    { id: 'box', name: 'Boxed word', text: { font: 'Poppins', size: .066, outline: 0, box: 0, shadow: .6, caps: false, color: '#ffffff', speak: { mode: 'box', color: '#2f6bff' } } },
+    { id: 'big', name: 'Big word', text: { font: 'Anton', size: .1, outline: .12, box: 0, shadow: 0, caps: true, color: '#ffffff', speak: { mode: 'grow', color: '#5dff8f' } } },
+    { id: 'karaoke', name: 'Fill in', text: { font: 'DM Sans', size: .066, outline: 0, box: .7, shadow: 0, caps: false, color: '#a8a8a8', speak: { mode: 'fill', color: '#ffffff' } } },
+    { id: 'build', name: 'One by one', text: { font: 'Bebas Neue', size: .1, outline: .1, box: 0, shadow: 0, caps: true, color: '#ffffff', speak: { mode: 'build', color: '#ffffff' } } },
+  ];
   const CAPTION_STYLE = { font: 'Montserrat', size: .062, outline: .13, shadow: 0, width: .84 };
 
   // ── Text ───────────────────────────────────────────────────────────────────
@@ -55,7 +65,25 @@
     const widths = lines.map(wide), lh = px * t.line, inset = t.box ? px * .32 : px * .08;
     return { px, lines, widths, lh, w: Math.max(px * .5, ...widths) + inset * 2, h: lh * lines.length + inset * 1.2, inset };
   }
-  function drawText(x, t, L, shown) {
+  // One line, word by word. `first` is the index of its first word.
+  function drawSpoken(x, t, L, line, left, y, first, current) {
+    const { mode, color } = t.speak, words = [...line.matchAll(/\S+/g)].map((m, k) => ({ s: m[0], i: first + k, x: left + x.measureText(line.slice(0, m.index)).width, w: x.measureText(m[0]).width }));
+    const paint = (q, now) => {
+      if (mode === 'build' && q.i > current) return;
+      const lit = mode === 'fill' ? q.i <= current : now && mode !== 'box';
+      x.save();
+      if (now && mode === 'grow') { x.translate(q.x + q.w / 2, y); x.scale(1.14, 1.14); x.translate(-q.x - q.w / 2, -y); }
+      if (now && mode === 'box') { x.fillStyle = color; x.beginPath(); x.roundRect(q.x - L.px * .13, y - L.px * .58, q.w + L.px * .26, L.px * 1.1, L.px * .16); x.fill(); }
+      if (t.shadow) { x.shadowColor = `rgba(0,0,0,${t.shadow})`; x.shadowBlur = L.px * .14; x.shadowOffsetY = L.px * .05; }
+      if (t.outline) { x.strokeStyle = t.outlineColor; x.lineWidth = L.px * t.outline * 1.6; x.strokeText(q.s, q.x, y); x.shadowColor = 'transparent'; }
+      x.fillStyle = lit ? color : t.color; x.fillText(q.s, q.x, y);
+      x.restore();
+    };
+    words.forEach(q => { if (q.i !== current) paint(q, false); });
+    words.forEach(q => { if (q.i === current) paint(q, true); });
+    return words.length;
+  }
+  function drawText(x, t, L, shown, current) {
     x.font = fontCss(t, L.px); x.textBaseline = 'middle'; x.textAlign = 'left'; x.lineJoin = 'round';
     if ('letterSpacing' in x) x.letterSpacing = t.spacing * L.px + 'px';
     if (t.box) {
@@ -63,12 +91,14 @@
       x.beginPath(); x.roundRect(-L.w / 2, -L.h / 2, L.w, L.h, L.px * .14); x.fill(); x.restore();
     }
     let left = shown === undefined ? Infinity : Math.round(shown * L.lines.reduce((s, l) => s + l.length, 0));
+    let word = 0;
     L.lines.forEach((line, i) => {
       const room = L.w - L.inset * 2 - L.widths[i];
       const px = -L.w / 2 + L.inset + (t.align === 'left' ? 0 : t.align === 'right' ? room : room / 2);
       const py = (i - (L.lines.length - 1) / 2) * L.lh + L.px * .04, s = line.slice(0, left);
       left -= s.length;
       if (!s) return;
+      if (current !== undefined && shown === undefined) { word += drawSpoken(x, t, L, line, px, py, word, current); return; }
       x.save();
       if (t.shadow) { x.shadowColor = `rgba(0,0,0,${t.shadow})`; x.shadowBlur = L.px * .14; x.shadowOffsetY = L.px * .05; }
       if (t.outline) { x.strokeStyle = t.outlineColor; x.lineWidth = L.px * t.outline * 1.6; x.strokeText(s, px, py); x.shadowColor = 'transparent'; }
@@ -260,7 +290,10 @@
       x.save();
       x.globalAlpha *= Math.min(1, b.opacity);
       x.translate(b.cx, b.cy); x.rotate(b.rot * Math.PI / 180); x.scale(b.scale * (c.flip ? -1 : 1), b.scale);
-      if (c.text) drawText(x, { ...TEXT_DEFAULTS, ...c.text }, b.L, b.shown);
+      if (c.text) {
+        const t = { ...TEXT_DEFAULTS, ...c.text }, speaking = t.speak && t.speak.mode !== 'none';
+        drawText(x, t, b.L, b.shown, speaking ? T.wordFrames(c).filter(k => k <= rel).length - 1 : undefined);
+      }
       else {
         let src = get.picture(c, m);
         if (src) {
@@ -350,5 +383,5 @@
     return null;
   }
 
-  global.DZCompose = { Composer, boxOf, hit, FONTS, loadFonts, TEXT_DEFAULTS, TEXT_STYLES, CAPTION_STYLE, FX_DEFAULTS, ANIMS, TRANSITIONS };
+  global.DZCompose = { Composer, boxOf, hit, FONTS, loadFonts, TEXT_DEFAULTS, TEXT_STYLES, CAPTION_STYLE, CAPTION_STYLES, SPEAK, FX_DEFAULTS, ANIMS, TRANSITIONS };
 })(window);

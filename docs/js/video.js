@@ -116,6 +116,7 @@
     const [guide, setGuide] = useState(null);
     useEffect(() => {
       const ro = new ResizeObserver(() => {
+        if (!box.current) return;
         const r = box.current.getBoundingClientRect(), k = Math.min((r.width - 24) / p.w, (r.height - 24) / p.h);
         setSize({ w: Math.max(1, Math.floor(p.w * k)), h: Math.max(1, Math.floor(p.h * k)) });
       });
@@ -493,12 +494,15 @@
       setTimeout(() => { if (wordsRef.current) { wordsRef.current.focus(); wordsRef.current.select(); } });
     }
     const captionStyle = () => {
-      const t = p.tracks.find(x => x.role === 'captions'), c = t && T.clipsOn(p, t.id)[0];
-      return c ? [c.text, { x: c.x || 0, y: c.y === undefined ? .36 : c.y, animIn: c.animIn }] : [{ ...C.TEXT_DEFAULTS, ...C.CAPTION_STYLE }, { x: 0, y: .36 }];
+      const q = store.project, t = q.tracks.find(x => x.role === 'captions'), c = t && T.clipsOn(q, t.id)[0];
+      return c ? [{ ...c.text, words: undefined }, { x: c.x || 0, y: c.y === undefined ? .36 : c.y, animIn: c.animIn }] : [{ ...C.TEXT_DEFAULTS, ...C.CAPTION_STYLE }, { x: 0, y: .36 }];
     };
     function setCaptionLines(lines) {
+      // Tools can take a while, so work on the newest project.
+      const q = store.project, old = q.tracks.find(x => x.role === 'captions');
+      if (old && old.locked) return setNotice('The captions track is locked. Unlock it to change the captions.');
       const [text, place] = captionStyle();
-      commit(T.setCaptions(p, lines, text, place)); setSel([]);
+      commit(T.setCaptions(q, lines, text, place)); setSel([]);
       C.loadFonts([text.font]).then(redraw);
     }
     function addCaption() {
@@ -517,6 +521,18 @@
     }
     // The project may have changed while a tool ran, so add to the newest one.
     const addToMedia = (id, upd) => { const q = store.project; if (q.media[id]) commit({ ...q, media: { ...q.media, [id]: { ...q.media[id], ...upd } } }); };
+    const makeCaptions = (opts, clips) => runTool('Making captions', async (show, signal) => {
+      const lines = await Z.listen(p, clips, opts, (label, u) => alive.current && setJob(j => j && { ...j, label: `${label}, ${Math.round(u * 100)}%` }), signal);
+      if (!lines.length) throw new Error('No speech was recognised. Check the language, or listen to one track only.');
+      if (alive.current) { setNotice(''); setCaptionLines(lines); }
+    });
+    function styleCaptions(s) {
+      const t = p.tracks.find(x => x.role === 'captions');
+      if (!t) return;
+      if (t.locked) return setNotice('The captions track is locked. Unlock it to change the style.');
+      commit({ ...p, clips: p.clips.map(c => c.trackId === t.id ? { ...c, text: { ...c.text, ...s.text } } : c) });
+      C.loadFonts([s.text.font]).then(redraw);
+    }
     const trackFaces = (c) => runTool('Finding faces', async (show, signal) => { const { faces, path } = await Z.trackFaces(p, c, show, signal); addToMedia(c.mediaId, { faces, path }); });
     const findBeats = (m) => runTool('Finding beats', async () => addToMedia(m.id, { beats: await Z.findBeats(m) }));
     function cutToBeats(c, every) {
@@ -811,7 +827,7 @@
     const tabs = h('div', { className: 'vt-tabs', role: 'tablist' }, [['media', 'Media'], ['text', 'Text'], ['captions', 'Captions']].map(([id, name]) => h('button', { key: id, role: 'tab', 'aria-selected': left === id, className: left === id ? 'on' : '', onClick: () => openLeft(id) }, name)));
     const bin = h('section', { className: 'vt-bin', 'aria-label': 'Add to the video' }, tabs,
       left === 'text' && h(P.TextPanel, { onAdd: addText }),
-      left === 'captions' && h(P.CaptionPanel, { p, total, player, say: setNotice, onLines: setCaptionLines, onAddOne: addCaption, onEdit: (id, value) => commit(T.patch(p, id, { text: { ...p.clips.find(c => c.id === id).text, value } }), 'text' + id), onJump: c => { goTo(c.start); setSel([c.id]); setTab('text'); } }),
+      left === 'captions' && h(P.CaptionPanel, { p, total, player, say: setNotice, busy: job, onListen: makeCaptions, onStyle: styleCaptions, onLines: setCaptionLines, onAddOne: addCaption, onEdit: (id, value) => commit(T.patch(p, id, { text: { ...p.clips.find(c => c.id === id).text, value } }), 'text' + id), onJump: c => { goTo(c.start); setSel([c.id]); setTab('text'); } }),
       left === 'media' && h('div', { className: 'vt-import' },
         h('button', { className: 'btn sm pri full', onClick: () => fileRef.current.click(), disabled: !!busy }, busy || 'Import files'),
         h('input', { ref: fileRef, type: 'file', multiple: true, accept: 'video/*,audio/*,image/*', hidden: true,

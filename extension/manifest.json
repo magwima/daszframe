@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "DASZFRAME — Video and Photo Studio",
-  "version": "6.0.0",
+  "version": "6.1.0",
   "description": "Edit video, make portrait collages and grade photos like film. Runs entirely on your device.",
   "action": {
     "default_title": "Open DASZFRAME Studio",
@@ -22,6 +22,6 @@
     "128": "icons/icon128.png"
   },
   "content_security_policy": {
-    "extension_pages": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob: data:;"
+    "extension_pages": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob: data: https://huggingface.co https://*.hf.co;"
   }
 }

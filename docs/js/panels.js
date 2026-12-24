@@ -30,9 +30,16 @@
   }
 
   // ── Captions ───────────────────────────────────────────────────────────────
-  function CaptionPanel({ p, total, onLines, onAddOne, onEdit, onJump, player, say }) {
+  function CaptionPanel({ p, total, onLines, onAddOne, onEdit, onJump, onListen, onStyle, busy, player, say }) {
     const [script, setScript] = useState('');
     const [tap, setTap] = useState(null); // {lines, starts}
+    const remember = (k, v) => { try { localStorage.setItem('dz-captions-' + k, v); } catch (_) { /* storage blocked */ } };
+    const recall = (k, or, ok) => { try { const v = localStorage.getItem('dz-captions-' + k); return ok.includes(v) ? v : or; } catch (_) { return or; } };
+    const models = Z.SPEECH_MODELS.map(m => [m.id, `${m.name} (${Math.round(m.bytes / 1e6)} MB)`]), lengths = [['short', '1 to 3 words'], ['line', 'One line'], ['long', 'Two lines']];
+    const [lang, setLang] = useState(() => recall('language', 'en', Z.LANGUAGES.map(l => l[0])));
+    const [model, setModel] = useState(() => recall('model', models[0][0], models.map(m => m[0])));
+    const [length, setLength] = useState(() => recall('length', 'line', lengths.map(l => l[0])));
+    const [from, setFrom] = useState('all');
     const file = useRef(null), tapRef = useRef(null);
     tapRef.current = tap;
     const track = p.tracks.find(t => t.role === 'captions'), clips = track ? T.clipsOn(p, track.id) : [];
@@ -81,7 +88,22 @@
         h('button', { className: 'vt-tap-next', onClick: mark }, h('small', null, 'Next'), tap.lines[i]),
         h('button', { className: 'btn sm', onClick: () => finish(tapRef.current) }, i ? 'Stop here and keep these' : 'Cancel'));
     }
-    return h('div', { className: 'vt-bin-list' },
+    const heard = p.tracks.filter(t => !t.muted && p.clips.some(c => c.trackId === t.id && Z.canHear(p, c)));
+    const source = heard.some(t => t.id === from) ? from : 'all';
+    const listen = busy ? h('div', { className: 'vt-auto' }, h('p', { className: 'vt-hint', role: 'status' }, busy.label), h('button', { className: 'btn sm', onClick: busy.cancel }, 'Cancel'))
+      : h('div', { className: 'vt-auto' },
+        h(Pick, { label: 'Spoken', value: lang, options: Z.LANGUAGES, onChange: v => { setLang(v); remember('language', v); } }),
+        heard.length > 1 && h(Pick, { label: 'Listen to', value: source, options: [['all', 'All sound'], ...heard.map(t => [t.id, T.trackName(p, t.id)])], onChange: setFrom }),
+        h(Pick, { label: 'Show', value: length, options: lengths, onChange: v => { setLength(v); remember('length', v); } }),
+        h(Pick, { label: 'Quality', value: model, options: models, onChange: v => { setModel(v); remember('model', v); } }),
+        h('button', { className: 'btn sm pri full', disabled: !heard.length, onClick: () => onListen({ language: lang, length, model }, p.clips.filter(c => Z.canHear(p, c) && heard.some(t => t.id === c.trackId) && (source === 'all' || c.trackId === source))) }, clips.length ? 'Make captions again' : 'Make captions from speech'),
+        h('p', { className: 'vt-hint' }, !heard.length ? 'Add a video or recording with speech to the timeline first.' : 'The speech model downloads once. Your sound stays on this device. If music drowns out the voice, listen to one track only.'));
+    return h('div', { className: 'vt-bin-list' }, listen,
+      clips.length > 0 && h('div', { className: 'vt-styles small' }, C.CAPTION_STYLES.map(s => {
+        const t = s.text, k = t.speak;
+        return h('button', { key: s.id, onClick: () => onStyle(s), title: `Use ${s.name} for all captions`, style: { fontFamily: `"${t.font}", sans-serif`, textTransform: t.caps ? 'uppercase' : undefined } }, 'My ', h('span', { style: !k ? null : k.mode === 'box' ? { background: k.color, borderRadius: 3, padding: '0 3px' } : { color: k.color, fontSize: k.mode === 'grow' ? '1.2em' : undefined } }, 'word'), h('small', null, s.name));
+      })),
+      h('details', { className: 'vt-more', open: !heard.length && total > 0 ? true : undefined }, h('summary', null, 'Write them yourself or open a file'),
       h('label', { className: 'vt-script' }, h('span', { className: 'vt-hint' }, 'Paste or type everything that is said'),
         h('textarea', { rows: 5, value: script, onChange: e => setScript(e.target.value) })),
       h('div', { className: 'vt-actions' },
@@ -90,8 +112,7 @@
         h('button', { className: 'btn sm', onClick: () => file.current.click() }, 'Open an .srt file'),
         h('input', { ref: file, type: 'file', accept: '.srt,.vtt', hidden: true, onChange: e => { if (e.target.files[0]) openSrt(e.target.files[0]); e.target.value = ''; } }),
         h('button', { className: 'btn sm', disabled: !track, onClick: onAddOne }, 'Add a caption at the playhead'),
-        clips.length > 0 && h('button', { className: 'btn sm', onClick: saveSrt }, 'Save captions as .srt')),
-      !total && h('p', { className: 'vt-hint' }, 'Add a video to the timeline first.'),
+        clips.length > 0 && h('button', { className: 'btn sm', onClick: saveSrt }, 'Save captions as .srt'))),
       clips.map(c => h('div', { key: c.id, className: 'vt-line' },
         h('button', { className: 'vt-toggle', title: 'Go to this caption', onClick: () => onJump(c) }, T.timecode(p, c.start).slice(0, -3)),
         h('textarea', { rows: 2, value: c.text.value, 'aria-label': `Caption at ${T.timecode(p, c.start)}`, disabled: track.locked, onChange: e => onEdit(c.id, e.target.value) }))));
@@ -131,6 +152,8 @@
       return h(Fragment, null,
         h('textarea', { className: 'vt-words', rows: 3, value: q.value, disabled: off, 'aria-label': 'Text', ref: o.wordsRef, onChange: e => setText({ value: e.target.value }, 'value') }),
         everyCaption,
+        caption && h(Pick, { label: 'Spoken', value: q.speak ? q.speak.mode : 'none', disabled: off, options: C.SPEAK, onChange: v => setText({ speak: v === 'none' ? null : { color: '#ffe14d', ...q.speak, mode: v } }) }),
+        caption && q.speak && q.speak.mode !== 'build' && h(Colour, { label: 'Spoken word', value: q.speak.color, disabled: off, onChange: v => setText({ speak: { ...q.speak, color: v } }, 'speak') }),
         h(Pick, { label: 'Font', value: q.font, disabled: off, options: C.FONTS.map(f => [f[0], f[0]]), onChange: v => setText({ font: v }) }),
         h(Slider, { label: 'Size', min: .02, max: .5, step: .002, value: q.size, show: Math.round(q.size * 1000 / 10), disabled: off, onChange: v => setText({ size: v }, 'size') }),
         h('div', { className: 'vt-pair three', role: 'group', 'aria-label': 'Alignment' }, [['left', 'Left'], ['center', 'Centre'], ['right', 'Right']].map(([id, name]) => h('button', { key: id, className: `chip${q.align === id ? ' on' : ''}`, 'aria-pressed': q.align === id, disabled: off, onClick: () => setText({ align: id }) }, name))),

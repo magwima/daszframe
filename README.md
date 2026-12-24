@@ -5,7 +5,7 @@ Everything runs in your browser: **your files never leave your device.**
 
 **Use it online:** https://magwima.github.io/daszframe/
 
-By Michael Kagwima.
+By Michael Kahuhu.
 
 ---
 
@@ -19,8 +19,11 @@ The opening screen. Photo is at `#photo` and Spotlight at `#spotlight`.
 - **Editing** — split, trim by the edges, reorder, duplicate, copy and paste, delete, undo and redo.
   **Magnet** keeps the main track free of gaps; **Snap** lines clips up with each other and the playhead.
 - **Text** — nine styles, eleven fonts, colours, outline, box and shadow. Drag, resize and turn it on the picture.
-- **Captions** — type or paste what is said, then tap along to time it, or open an `.srt` file. Restyle all
-  captions together and save them back as `.srt`. There is no automatic speech recognition yet.
+- **Automatic captions** — turns speech into timed captions in 26 languages, on your own device. The speech
+  model (44 or 80 MB) downloads from Hugging Face once and is then kept by the browser. Always read the result
+  through: names and noisy sound can come out wrong.
+- **Caption styles** — highlight, box, enlarge or reveal each word as it is spoken. You can also type or paste
+  the words and tap along to time them, or open and save `.srt` files.
 - **Overlays** — move, resize, turn, mirror and fade any clip, with keyframes and one-click slow zooms.
 - **Looks and effects** — the film looks from Photo, ten adjustments, blur, grain, colour split, pixelate,
   scan lines, shake and mirror.
@@ -35,7 +38,7 @@ The opening screen. Photo is at `#photo` and Spotlight at `#spotlight`.
 - **Export** — MP4 at 720p, 1080p or the original size, 30 or 60 frames a second, with no watermark.
   Every frame is read from your original files, so a slow computer never drops frames. Needs a recent
   Chrome or Edge; there the file is saved straight to disk, so long videos don't fill up memory.
-- **Not there yet** — automatic captions, reverse playback, and moving a project to another computer.
+- **Not there yet** — reverse playback, and moving a project to another computer.
 
 | Key | Action | Key | Action |
 |-----|--------|-----|--------|
@@ -92,6 +95,7 @@ Badges can be moved, resized and labelled, then exported as PNG.
 | `docs/js/timeline.js` | Video timeline rules (cut, trim, move, snap), with no interface code. |
 | `docs/js/compose.js` | Draws one moment of the video: text, looks, effects, animations, transitions. Shared by preview and export. |
 | `docs/js/tools.js` | Face tracking, beat finding, caption files, voice recording. |
+| `docs/js/caption-worker.js` | Runs the speech model in the background. |
 | `docs/js/panels.js` | Video side panels: text, captions, clip settings. |
 | `docs/js/media.js` | Video import, film strips, waveforms, storage and playback. |
 | `docs/js/export.js` | Video export: frame reading, sound mixing and MP4 encoding. |
@@ -102,6 +106,7 @@ Badges can be moved, resized and labelled, then exported as PNG.
 | `docs/js/seg.js` | Subject / background separation with edge refinement. |
 | `docs/js/background.js` | Background blur, adjustments, replacement and removal. |
 | `docs/js/store.js` | Project files and autosave (IndexedDB). |
+| `docs/vendor/transformers/` | [Transformers.js](https://github.com/huggingface/transformers.js) 4.3.2 (Apache-2.0) and the ONNX Runtime Web engine (MIT), ~27 MB, loaded only for automatic captions. |
 | `docs/vendor/mediabunny/` | [Mediabunny](https://github.com/Vanilagy/mediabunny) 1.66.8 (MPL-2.0, unmodified), ~770 KB, loaded only when exporting. |
 | `docs/vendor/selfie/` | [MediaPipe Selfie Segmentation](https://github.com/google/mediapipe) (Apache-2.0), ~6 MB, loaded only when background tools are used. |
 | `docs/vendor/face-api/` | [face-api](https://github.com/vladmandic/face-api) (MIT) and its two models (~2 MB, loaded only when you make a collage). |

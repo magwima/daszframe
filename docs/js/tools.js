@@ -153,6 +153,125 @@
     return lines.map((text, i) => { const s = t; t += (to - from) * weight[i] / all; return { from: s, to: t, text }; });
   }
 
+  // ── Speech to captions ─────────────────────────────────────────────────────
+  const SPEECH_MODELS = [
+    { id: 'onnx-community/whisper-base_timestamped', name: 'More accurate', bytes: 80e6 },
+    { id: 'onnx-community/whisper-tiny_timestamped', name: 'Faster', bytes: 44e6 },
+  ];
+  const LANGUAGES = [['en', 'English'], ['pl', 'Polish'], ['ar', 'Arabic'], ['cs', 'Czech'], ['da', 'Danish'], ['nl', 'Dutch'], ['fi', 'Finnish'], ['fr', 'French'], ['de', 'German'], ['el', 'Greek'], ['hi', 'Hindi'], ['hu', 'Hungarian'], ['id', 'Indonesian'], ['it', 'Italian'], ['ko', 'Korean'], ['no', 'Norwegian'], ['pt', 'Portuguese'], ['ro', 'Romanian'], ['ru', 'Russian'], ['sk', 'Slovak'], ['es', 'Spanish'], ['sw', 'Swahili'], ['sv', 'Swedish'], ['tr', 'Turkish'], ['uk', 'Ukrainian'], ['vi', 'Vietnamese']];
+  const LENGTHS = { short: { chars: 18, words: 3 }, line: { chars: 34, words: 9 }, long: { chars: 66, words: 16 } };
+
+  // Cut the sound into pieces under 28 seconds, at quiet moments, skipping silence.
+  function speechParts(d, rate) {
+    const hop = rate / 50, n = Math.floor(d.length / hop), e = new Float32Array(n);
+    for (let i = 0; i < n; i++) { let s = 0; for (let j = i * hop; j < (i + 1) * hop; j++) s += d[j] * d[j]; e[i] = Math.sqrt(s / hop); }
+    const sorted = Float32Array.from(e).sort(), at = (q) => sorted[Math.min(n - 1, Math.floor(q * n))] || 0;
+    const gate = Math.max(.0015, Math.min(at(.95) * .12, at(.2) * 2.5 + .0005)), parts = [];
+    const LONG = 28 * 50, GAP = 2.5 * 50, PAD = 12;
+    let i = 0;
+    while (i < n) {
+      while (i < n && e[i] < gate) i++;
+      if (i >= n) break;
+      let last = i, j = i;
+      while (j < n && j - i < LONG && j - last < GAP) { if (e[j] >= gate) last = j; j++; }
+      let stop = last + 1;
+      if (j - i >= LONG) { // still talking: cut at the quietest third of a second
+        let best = Infinity;
+        for (let k = i + 700; k + 15 <= i + LONG; k++) { let s = 0; for (let q = 0; q < 15; q++) s += e[k + q]; if (s < best) { best = s; stop = k + 7; } }
+      }
+      if (last - i > 6) parts.push([Math.max(0, i - PAD) * hop, Math.min(d.length, (stop + (j - i >= LONG ? 0 : PAD)) * hop)]);
+      i = stop;
+    }
+    return parts;
+  }
+
+  // Tidy the model's words: no sound notes such as [Music], no endless repeats,
+  // and no words that hang on through the silence after them.
+  function cleanWords(list) {
+    const out = [];
+    let note = false;
+    list.forEach(w => {
+      const text = w.text.trim();
+      if (/^[\[(♪*]/.test(text)) note = true;
+      const skip = note;
+      if (/[\])♪*][.,!?]*$/.test(text)) note = false;
+      if (skip || !/[\p{L}\p{N}]/u.test(text)) return;
+      const same = out.slice(-3);
+      if (same.length === 3 && same.every(o => o.text.toLowerCase() === text.toLowerCase())) return;
+      out.push({ text, from: w.from, to: Math.max(w.from + .06, Math.min(w.to === null ? Infinity : w.to, w.from + .35 + text.length * .11)) });
+    });
+    return out;
+  }
+  function wordLines(words, length) {
+    const cap = LENGTHS[length], lines = [], chars = (l) => l.reduce((n, w) => n + w.text.length + 1, -1);
+    // Sentences and pauses first, then each one into the fewest lines that fit,
+    // evened out so no word is left alone at the end.
+    let part = [];
+    const flush = () => {
+      const n = part.length, cost = Array(n + 1).fill(Infinity), cut = Array(n + 1).fill(0);
+      cost[0] = 0;
+      for (let b = 1; b <= n; b++) for (let a = b - 1; a >= 0; a--) {
+        const l = part.slice(a, b), size = chars(l);
+        if (b - a > 1 && (l.length > cap.words || size > cap.chars)) break;
+        // Breaking after a comma reads better than breaking anywhere else.
+        const c = cost[a] + 1e5 + Math.max(0, cap.chars - size) ** 2 - (b < n && /[,;:]$/.test(l[l.length - 1].text) ? cap.chars * 4 : 0);
+        if (c < cost[b]) { cost[b] = c; cut[b] = a; }
+      }
+      const out = [];
+      for (let b = n; b > 0; b = cut[b]) out.unshift(part.slice(cut[b], b));
+      lines.push(...out); part = [];
+    };
+    words.forEach(w => {
+      const last = part[part.length - 1];
+      if (last && (w.from - last.to > .7 || /[.!?…]["”']?$/.test(last.text))) flush();
+      part.push(w);
+    });
+    if (part.length) flush();
+    return lines.map((l, i) => {
+      const next = lines[i + 1] ? lines[i + 1][0].from : Infinity;
+      return { text: l.map(w => w.text).join(' '), from: l[0].from, to: Math.min(next, Math.max(l[0].from + .5, l[l.length - 1].to + .25)), words: l.map(w => w.from) };
+    });
+  }
+
+  const canHear = (p, c) => { const a = M.art.get(c.mediaId); return !c.text && !c.muted && !T.isStill(p, c) && !(a && a.sound === 'no'); };
+
+  // → caption lines for the clips, in timeline seconds
+  async function listen(p, clips, { model, language, length }, show, signal) {
+    show('Reading the sound', 0);
+    const sound = await global.DZExport.mixDown(p, clips, { signal, onProgress: u => show('Reading the sound', u) });
+    const parts = speechParts(sound, 16000);
+    if (!parts.length) throw new Error('No sound was found in those clips.');
+    const size = SPEECH_MODELS.find(m => m.id === model).bytes;
+    const worker = new Worker('js/caption-worker.js', { type: 'module' });
+    let settle;
+    const stop = () => settle && settle[1](new DOMException('Cancelled', 'AbortError'));
+    signal.addEventListener('abort', stop);
+    const ask = (msg, transfer) => new Promise((res, rej) => { settle = [res, rej]; worker.postMessage(msg, transfer || []); });
+    worker.onerror = () => settle[1](new Error('The speech tool could not start. Use a recent version of Chrome or Edge.'));
+    worker.onmessage = ({ data }) => {
+      if (data.error) settle[1](new Error(/fetch|network|load|Unauthorized|resolve/i.test(data.error) ? 'The speech model could not be downloaded. Check your connection and try again.' : /memory|alloc|bad_/i.test(data.error) ? 'This device ran out of memory. Close some tabs or choose Faster.' : 'The speech model stopped. Try again, or choose Faster.'));
+      else if (data.loaded !== undefined) show('Getting the speech model', Math.min(1, data.loaded / size));
+      else settle[0](data);
+    };
+    const words = [];
+    try {
+      if (signal.aborted) stop();
+      show('Getting the speech model', 0);
+      await ask({ model });
+      for (let i = 0; i < parts.length; i++) {
+        show('Listening', i / parts.length);
+        // Half a second of quiet first, so the opening word isn't clipped.
+        const [a, b] = parts[i], lead = 8000, bit = new Float32Array(lead + b - a);
+        bit.set(sound.subarray(a, b), lead);
+        const peak = bit.reduce((m, v) => Math.max(m, Math.abs(v)), 0), k = Math.min(20, .9 / Math.max(peak, 1e-6));
+        for (let j = 0; j < bit.length; j++) bit[j] *= k;
+        const got = await ask({ id: i, sound: bit, language }, [bit.buffer]), off = (a - lead) / 16000, end = b / 16000;
+        got.words.forEach(w => { if (w.from !== null && off + w.from < end) words.push({ ...w, from: off + w.from, to: w.to === null ? null : off + w.to }); });
+      }
+    } finally { signal.removeEventListener('abort', stop); worker.terminate(); }
+    return wordLines(cleanWords(words), length);
+  }
+
   // ── Voice recording ────────────────────────────────────────────────────────
   async function recorder() {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -169,5 +288,6 @@
     };
   }
 
-  global.DZTools = { trackFaces, finish, facesCover, findBeats, beatsFrom, parseSrt, toSrt, scriptLines, recorder };
+  global.DZTools = { trackFaces, finish, facesCover, findBeats, beatsFrom, parseSrt, toSrt, scriptLines, recorder,
+    SPEECH_MODELS, LANGUAGES, speechParts, cleanWords, wordLines, canHear, listen };
 })(window);

@@ -170,7 +170,11 @@
     }
     return patch(p, id, { keys: [...keys, { ...placeAt(c, c.start + f), f }].sort((a, b) => a.f - b.f) });
   }
-  const shiftKeys = (c, d) => c.keys ? { keys: c.keys.map(k => ({ ...k, f: k.f - d })) } : {};
+  // Keyframes and spoken-word times both count from the clip's start.
+  const shiftKeys = (c, d) => ({
+    ...(c.keys ? { keys: c.keys.map(k => ({ ...k, f: k.f - d })) } : {}),
+    ...(c.text && c.text.words ? { text: { ...c.text, words: c.text.words.map(f => f - d) } } : {}),
+  });
 
   // ── Transitions ────────────────────────────────────────────────────────────
   // `trans` sits on the incoming clip. While it plays, the clip before stays
@@ -211,7 +215,17 @@
     const c = textClip(tid, frame, dur, text, extra);
     return [setClips(p, [...p.clips, c]), c.id];
   }
-  // Replace all captions with new lines: [{from, to, text}] in seconds.
+  const wordsOf = (value) => value.trim().split(/\s+/).filter(Boolean);
+  // The frame, from the clip's start, at which each word is spoken. Without
+  // recorded times (or after a rewrite) the time is shared out by word length.
+  function wordFrames(c) {
+    const list = wordsOf(c.text.value), w = c.text.words;
+    if (w && w.length === list.length) return w;
+    const all = list.reduce((s, x) => s + x.length + 2, 0);
+    let at = 0;
+    return list.map(x => { const f = Math.round(at / all * c.dur); at += x.length + 2; return f; });
+  }
+  // Replace all captions with new lines: [{from, to, text, words?}] in seconds.
   function setCaptions(p, lines, style, extra) {
     const old = p.tracks.find(t => t.role === 'captions');
     if (old) p = { ...p, tracks: p.tracks.filter(t => t !== old), clips: p.clips.filter(c => c.trackId !== old.id) };
@@ -221,13 +235,14 @@
     [...lines].sort((a, b) => a.from - b.from).forEach(l => {
       const s = Math.max(at, Math.round(l.from * p.fps)), e = Math.round(l.to * p.fps);
       if (!l.text.trim() || e <= s) return;
-      made.push(textClip(tid, s, e - s, { ...style, value: l.text.trim() }, extra)); at = e;
+      const words = l.words && l.words.length === wordsOf(l.text).length ? l.words.map(w => Math.max(0, Math.round(w * p.fps) - s)) : undefined;
+      made.push(textClip(tid, s, e - s, { ...style, value: l.text.trim(), words }, extra)); at = e;
     });
     return made.length ? setClips(p, [...p.clips, ...made]) : tidy(p);
   }
   function captionLines(p) {
     const t = p.tracks.find(x => x.role === 'captions');
-    return t ? clipsOn(p, t.id).map(c => ({ from: c.start / p.fps, to: end(c) / p.fps, text: c.text.value })) : [];
+    return t ? clipsOn(p, t.id).map(c => ({ from: c.start / p.fps, to: end(c) / p.fps, text: c.text.value, words: c.text.words && c.text.words.map(f => (c.start + f) / p.fps) })) : [];
   }
 
   // Shorten or lengthen main-track clips so every cut lands on a beat.
@@ -311,6 +326,14 @@
       ['trans', 'animIn', 'fadeIn'].forEach(k => delete right[k]);
       const left = { ...c, dur: frame - c.start };
       ['animOut', 'fadeOut'].forEach(k => delete left[k]);
+      // A caption cut in two shares its words out between the halves.
+      if (c.text && (trackOf(p, c.trackId) || {}).role === 'captions') {
+        const list = wordsOf(c.text.value), times = wordFrames(c), n = times.filter(f => f < frame - c.start).length;
+        if (n && n < list.length) {
+          left.text = { ...c.text, value: list.slice(0, n).join(' '), words: times.slice(0, n) };
+          right.text = { ...c.text, value: list.slice(n).join(' '), words: times.slice(n).map(f => f - (frame - c.start)) };
+        }
+      }
       made.push(right.id);
       return [left, right];
     });
@@ -424,5 +447,5 @@
   global.DZTimeline = { create, end, clipsOn, duration, trackOf, mainTrack, isMagnetic, isLocked, sourceTime, patch, maxDur,
     trackName, tidy, move, addMedia, trim, split, remove, copy, paste, setSpeed, detachAudio, shiftTrack, snap, setTrack,
     removeMedia, timecode, uid, mediaOf, isStill, placeAt, setPlace, toggleKey, PLACE, before, transFrames, outgoing, shownUntil,
-    gainAt, addText, setCaptions, captionLines, cutToBeats, freeze, clipBeats };
+    gainAt, addText, setCaptions, captionLines, wordFrames, cutToBeats, freeze, clipBeats };
 })(typeof window !== 'undefined' ? window : globalThis);
